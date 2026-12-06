@@ -113,6 +113,30 @@ if (!app.requestSingleInstanceLock()) {
       mainWindow.setSize(1440, 940);
       mainWindow.setMinimumSize(1000, 700);
       mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+        let host = '';
+        try { host = new URL(url).hostname; } catch {}
+        if (host === 'www.69shuba.com' || host === '69shuba.com' || host.endsWith('.69shuba.com')) {
+          const verifyWindow = new BrowserWindow({
+            parent: mainWindow, width: 1120, height: 820, show: true,
+            title: '69书吧 — Browser Verification',
+            webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
+          });
+          verifyWindow.loadURL(url);
+          verifyWindow.on('closed', async () => {
+            try {
+              const cookies = await verifyWindow.webContents.session.cookies.get({ domain: '69shuba.com' });
+              const cookieHeader = cookies.map(cookie => cookie.name + '=' + cookie.value).join('; ');
+              await fetch(BASE_URL + '/api/69shuba/session', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ cookie: cookieHeader }), signal: AbortSignal.timeout(10000)
+              });
+              await writeStartupLog('69shuba browser session cookies transferred (' + cookies.length + ').');
+            } catch (error) {
+              await writeStartupLog('69shuba cookie transfer failed: ' + String(error?.message || error));
+            }
+          });
+          return { action: 'deny' };
+        }
         if (url.startsWith('https://')) shell.openExternal(url);
         return { action: 'deny' };
       });
