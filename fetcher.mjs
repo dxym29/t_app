@@ -4,8 +4,7 @@ function cleanText(s=''){return String(s).replace(/\u00a0/g,' ').replace(/[ \t]+
 function sleep(ms){return new Promise(r=>setTimeout(r,ms))}
 let shubaCookie='';
 export function set69shubaCookie(value=''){shubaCookie=String(value||'').slice(0,12000)}
-function is69shuba(url){try{return /(^|\\.)69shuba\\.com$/i.test(new URL(url).hostname)}catch{return false}}
-function isCloudflarePage(html){return /Just a moment|cf-chl-|challenge-platform|cdn-cgi\\/challenge|turnstile/i.test(String(html||''))}
+function is69shuba(url){try{const host=new URL(url).hostname.toLowerCase();return host==='69shuba.com'||host.endsWith('.69shuba.com')}catch{return false}}
 function looksLikeNovelPing(url){try{const u=new URL(url);return u.hostname==='novelping.com'||u.hostname.endsWith('.novelping.com')}catch{return false}}
 function isChapterUrl(url){try{return /\/chapter-/i.test(new URL(url).pathname)}catch{return false}}
 function chapterNumberFromUrl(url){const m=String(url).match(/\/chapter-(\d+)/i);return m?Number(m[1]):null}
@@ -115,7 +114,8 @@ function parse69Content(html,url){
 async function fetch69shuba(url){
  const u=new URL(url);if(!is69shuba(url))throw new Error('Not a 69shuba URL.');
  const html=await fetch69Page(u.toString());
- const isBookPage=/^\\/book\\/\\d+\\.html?$/i.test(u.pathname);
+ const pathParts=u.pathname.split('/').filter(Boolean);
+ const isBookPage=pathParts.length===1&&/^\\d+\\.html?$/i.test(pathParts[0])&&u.pathname.startsWith('/book/');
  if(!isBookPage){
   const page=parse69Content(html,u.toString());
   if(page.source.length>=80)return page;
