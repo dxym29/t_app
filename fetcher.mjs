@@ -3,7 +3,17 @@ import * as cheerio from 'cheerio';
 function cleanText(s=''){return String(s).replace(/\u00a0/g,' ').replace(/[ \t]+/g,' ').replace(/\n[ \t]+/g,'\n').replace(/\n{3,}/g,'\n\n').trim()}
 function sleep(ms){return new Promise(r=>setTimeout(r,ms))}
 let shubaCookie='';
+const shubaBrowserPages=new Map();
 export function set69shubaCookie(value=''){shubaCookie=String(value||'').slice(0,12000)}
+export function set69shubaPage(url,html=''){
+ try{
+  const u=new URL(url);if(!is69shuba(u.toString()))return false;
+  const body=String(html||'');if(body.length<100||body.length>15_000_000)return false;
+  shubaBrowserPages.set(u.toString(),body);
+  while(shubaBrowserPages.size>30)shubaBrowserPages.delete(shubaBrowserPages.keys().next().value);
+  return true;
+ }catch{return false}
+}
 function is69shuba(url){try{const host=new URL(url).hostname.toLowerCase();return host==='69shuba.com'||host.endsWith('.69shuba.com')}catch{return false}}
 function looksLikeNovelPing(url){try{const u=new URL(url);return u.hostname==='novelping.com'||u.hostname.endsWith('.novelping.com')}catch{return false}}
 function isChapterUrl(url){try{return /\/chapter-/i.test(new URL(url).pathname)}catch{return false}}
@@ -67,6 +77,8 @@ async function discoverSeries(url){
 
 
 async function fetch69Page(url){
+ const browserHtml=shubaBrowserPages.get(url);
+ if(browserHtml){shubaBrowserPages.delete(url);if(!/Just a moment|cf-chl-|challenge-platform|cdn-cgi\\/challenge|turnstile/i.test(browserHtml))return browserHtml;}
  const h={...headers,'Referer':'https://www.69shuba.com/',...(shubaCookie?{Cookie:shubaCookie}:{})};
  const {response,text}=await fetchText(url,h,30000);
  if(/Just a moment|cf-chl-|challenge-platform|cdn-cgi\/challenge|turnstile/i.test(text)){
