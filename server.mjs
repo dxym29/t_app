@@ -5,7 +5,7 @@ import ExcelJS from 'exceljs';
 import { GoogleGenAI } from '@google/genai';
 import { createClient } from '@supabase/supabase-js';
 import { createSqliteStore } from './electron/sqlite-store.mjs';
-import { fetchNovelPingChapter, set69shubaCookie } from './fetcher.mjs';
+import { fetchNovelPingChapter, set69shubaCookie, set69shubaPage } from './fetcher.mjs';
 
 const app=express();
 const PORT=process.env.PORT||3000;
@@ -351,7 +351,7 @@ app.post('/api/episodes/:novelId',async(req,res)=>{try{res.json(await q(supabase
 app.put('/api/episodes/:novelId/:id',async(req,res)=>{try{res.json(await q(supabase.from('episodes').update({number:req.body.number,title:req.body.title,source:req.body.source,translation:req.body.translation,status:req.body.status||'draft',updated_at:new Date().toISOString()}).eq('novel_id',req.params.novelId).eq('id',req.params.id).select().single()))}catch(e){fail(res,e)}});
 app.delete('/api/episodes/:novelId/:id',async(req,res)=>{try{await q(supabase.from('episodes').delete().eq('novel_id',req.params.novelId).eq('id',req.params.id));res.json({ok:true})}catch(e){fail(res,e)}});
 
-app.post('/api/69shuba/session',async(req,res)=>{try{set69shubaCookie(req.body?.cookie||'');res.json({ok:true})}catch(e){fail(res,e)}});
+app.post('/api/69shuba/session',async(req,res)=>{try{set69shubaCookie(req.body?.cookie||'');res.json({ok:true})}catch(e){fail(res,e)}});\napp.post('/api/69shuba/page',async(req,res)=>{try{const ok=set69shubaPage(req.body?.url||'',req.body?.html||'');res.json({ok})}catch(e){fail(res,e)}});
 app.post('/api/fetch-chapter',async(req,res)=>{try{const {url}=req.body;if(!url?.trim())return res.status(400).json({error:'Chapter URL is required'});const result=await fetchNovelPingChapter(url.trim());res.json(result)}catch(e){if(e?.code==='VERIFICATION_REQUIRED')return res.json({needsVerification:true,verifyUrl:e.verifyUrl||req.body?.url});fail(res,e)}});
 
 app.post('/api/translate',async(req,res)=>{try{
