@@ -115,8 +115,11 @@ function parse69Content(html,url){
 async function fetch69shuba(url){
  const u=new URL(url);if(!is69shuba(url))throw new Error('Not a 69shuba URL.');
  const html=await fetch69Page(u.toString());
- const page=parse69Content(html,u.toString());
- if(page.source.length>=80)return page;
+ const isBookPage=/^\\/book\\/\\d+\\.html?$/i.test(u.pathname);
+ if(!isBookPage){
+  const page=parse69Content(html,u.toString());
+  if(page.source.length>=80)return page;
+ }
  const parsed=parse69Book(html,u.toString());
  if(!parsed.chapters.length)throw new Error('69shuba page opened, but no chapter links were found. Verify the site page structure or complete browser verification.');
  return {series:true,title:parsed.title||'69shuba Novel',number:null,chapters:parsed.chapters,chapterCount:parsed.chapters.length,discovery:{count:parsed.chapters.length,min:parsed.chapters[0]?.number??null,max:parsed.chapters.at(-1)?.number??null,gaps:0,largestGap:0},discoveryMethod:'69shuba-book-catalog'};
