@@ -122,34 +122,48 @@ if (!app.requestSingleInstanceLock()) {
             webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
           });
           const verifySession = verifyWindow.webContents.session;
-          verifyWindow.webContents.on('did-finish-load', async () => {
-            try {
-              const pageUrl = verifyWindow.webContents.getURL();
-              const html = await verifyWindow.webContents.executeJavaScript('document.documentElement ? document.documentElement.outerHTML : ""');
-              const response = await fetch(BASE_URL + '/api/69shuba/page', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ url: pageUrl, html }), signal: AbortSignal.timeout(15000)
-              });
-              const result = await response.json().catch(() => ({}));
-              await writeStartupLog('69shuba browser page transferred: ' + pageUrl + ' (' + html.length + ' chars; accepted=' + Boolean(result.ok) + ').');
-            } catch (error) {
-              await writeStartupLog('69shuba browser page transfer failed: ' + String(error?.message || error));
-            }
-          });
-          verifyWindow.loadURL(url);
-          verifyWindow.on('closed', async () => {
+          let syncBusy = false;
+          const sync69shubaSession = async (includePage = true) => {
+            if (syncBusy || verifyWindow.isDestroyed()) return;
+            syncBusy = true;
             try {
               const allCookies = await verifySession.cookies.get({});
-              const cookies = allCookies.filter(cookie => String(cookie.domain || '').replace(/^\\./, '').endsWith('69shuba.com'));
+              const cookies = allCookies.filter(cookie => String(cookie.domain || '').replace(/^\./, '').toLowerCase().endsWith('69shuba.com'));
               const cookieHeader = cookies.map(cookie => cookie.name + '=' + cookie.value).join('; ');
-              await fetch(BASE_URL + '/api/69shuba/session', {
+              const cookieResponse = await fetch(BASE_URL + '/api/69shuba/session', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ cookie: cookieHeader }), signal: AbortSignal.timeout(10000)
               });
-              await writeStartupLog('69shuba browser session cookies transferred (' + cookies.length + ').');
+              if (!cookieResponse.ok) throw new Error('Cookie handoff HTTP ' + cookieResponse.status);
+              if (includePage && !verifyWindow.webContents.isLoading()) {
+                const pageUrl = verifyWindow.webContents.getURL();
+                if (/^https?:\/\/([^/]+\.)?69shuba\.com\//i.test(pageUrl)) {
+                  const html = await verifyWindow.webContents.executeJavaScript('document.documentElement ? document.documentElement.outerHTML : ""');
+                  if (html.length > 100) {
+                    const pageResponse = await fetch(BASE_URL + '/api/69shuba/page', {
+                      method: 'POST', headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ url: pageUrl, html }), signal: AbortSignal.timeout(15000)
+                    });
+                    const pageResult = await pageResponse.json().catch(() => ({}));
+                    await writeStartupLog('69shuba browser session synced: cookies=' + cookies.length + ', page=' + pageUrl + ', html=' + html.length + ', accepted=' + Boolean(pageResult.ok) + '.');
+                  }
+                }
+              } else {
+                await writeStartupLog('69shuba browser cookies synced (' + cookies.length + ').');
+              }
             } catch (error) {
-              await writeStartupLog('69shuba cookie transfer failed: ' + String(error?.message || error));
-            }
+              await writeStartupLog('69shuba session sync failed: ' + String(error?.message || error));
+            } finally { syncBusy = false; }
+          };
+          verifyWindow.webContents.on('did-finish-load', () => {
+            for (const wait of [800, 2500, 6000, 12000]) setTimeout(() => sync69shubaSession(true), wait);
+          });
+          verifySession.cookies.on('changed', () => { setTimeout(() => sync69shubaSession(false), 250); });
+          const syncTimer = setInterval(() => sync69shubaSession(true), 3000);
+          verifyWindow.loadURL(url);
+          verifyWindow.on('closed', async () => {
+            clearInterval(syncTimer);
+            await sync69shubaSession(false);
           });
           return { action: 'deny' };
         }
