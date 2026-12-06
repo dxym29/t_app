@@ -40,9 +40,9 @@
  async function fetchOne(c){
   let last;for(let i=1;i<=3;i++){try{const d=await fetchWithBrowserVerification(c.url);if(!d.source||d.source.length<50)throw Error('Source is empty or too short');return d}catch(e){last=e;if(i<3)await sleep(2500*i)}}throw last;
  }
- async function importSelected(){
-  const chosen=newOnes().filter(c=>selected.has(c.url));if(!chosen.length)return alert('Select chapters first.');
-  if(!confirm('Fetch '+chosen.length+' selected chapters? Existing chapters will not be overwritten.'))return;
+ async function importSelected(autoImport=false){
+  const chosen=(autoImport?newOnes():newOnes().filter(c=>selected.has(c.url)));if(!chosen.length){$('fetchStatus').textContent='No new chapters to import.';return;}
+  if(!autoImport&&!confirm('Fetch '+chosen.length+' selected chapters? Existing chapters will not be overwritten.'))return;
   const btn=$('fetchSelectedBtn');btn.dataset.busy='1';refresh();let ok=0,failed=0;const errors=[];
   try{
    for(const c of chosen){
@@ -66,6 +66,13 @@
    const list=await api('/api/episodes/'+encodeURIComponent(novelId())+'/list');existing=new Set(list.map(e=>Number(e.number)));discovery=d;
    selected=new Set(newOnes().map(c=>c.url));
    const gaps=Number(d.discovery?.gaps||0),count=Number(d.chapterCount||0);
+   if(d.discoveryMethod==='69shuba-book-catalog'){
+    if(!count)throw Error('69shuba မှ Chapter စာရင်း မရရှိပါ။');
+    selected=new Set(newOnes().map(c=>c.url));render();
+    $('fetchStatus').textContent='69shuba Chapter '+count+' ခန်း တွေ့ရှိပြီး အလိုအလျောက် Import လုပ်နေပါတယ်။';
+    if(typeof setStatus==='function')setStatus('69shuba Chapter အားလုံးကို အလိုအလျောက် Import လုပ်နေပါတယ်။ App ကို မပိတ်ပါနဲ့။',true);
+    await importSelected(true);return;
+   }
    if((count<100||gaps>0)&&!confirm('Discovery warning: '+count+' chapters found'+(gaps?' with '+gaps+' chapter-number gaps':'')+'. The archive may be incomplete. Continue to selection?'))return;
    render();$('fetchStatus').textContent='Select the exact chapters to fetch below.';
    if(typeof setStatus==='function')setStatus('Chapter selection ready. No database records have been changed yet.',true);
