@@ -3,6 +3,18 @@
  const panel=$('fetchSelectionPanel');let discovery=null,existing=new Set(),selected=new Set();
  async function api(url,opts={}){const r=await fetch(url,{headers:{'Content-Type':'application/json',...(opts.headers||{})},...opts}),j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'Request failed');return j}
  const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+ async function fetchWithBrowserVerification(url){
+  let result=await api('/api/fetch-chapter',{method:'POST',body:JSON.stringify({url})});
+  if(!result.needsVerification)return result;
+  $('fetchStatus').textContent='69shuba Cloudflare စစ်ဆေးမှုလိုအပ်ပါတယ်။ Browser ပွင့်လာရင် Verify လုပ်ပြီး ပြတင်းပေါက်ကိုပိတ်ပါ။';
+  window.open(result.verifyUrl||url,'69shubaVerification');
+  for(let attempt=0;attempt<36;attempt++){
+   await sleep(5000);
+   result=await api('/api/fetch-chapter',{method:'POST',body:JSON.stringify({url})});
+   if(!result.needsVerification)return result;
+  }
+  throw Error('69shuba verification မပြီးသေးပါ။ Browser မှာ Verify လုပ်ပြီးနောက် ထပ်ကြိုးစားပါ။');
+ }
  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const novelId=()=>window.currentNovel?.id||sessionStorage.getItem('novelId');
  function newOnes(){return(discovery?.chapters||[]).filter(c=>!existing.has(Number(c.number)))}
@@ -26,7 +38,7 @@
   selected=new Set(newOnes().filter(c=>Number(c.number)>=from&&Number(c.number)<=to).map(c=>c.url));render();
  }
  async function fetchOne(c){
-  let last;for(let i=1;i<=3;i++){try{const d=await api('/api/fetch-chapter',{method:'POST',body:JSON.stringify({url:c.url})});if(!d.source||d.source.length<50)throw Error('Source is empty or too short');return d}catch(e){last=e;if(i<3)await sleep(2500*i)}}throw last;
+  let last;for(let i=1;i<=3;i++){try{const d=await fetchWithBrowserVerification(c.url);if(!d.source||d.source.length<50)throw Error('Source is empty or too short');return d}catch(e){last=e;if(i<3)await sleep(2500*i)}}throw last;
  }
  async function importSelected(){
   const chosen=newOnes().filter(c=>selected.has(c.url));if(!chosen.length)return alert('Select chapters first.');
@@ -45,10 +57,10 @@
   }finally{btn.dataset.busy='0';refresh()}
  }
  async function discover(){
-  const url=$('chapterUrl').value.trim();if(!url)return alert('Paste a NovelPing chapter or series URL.');
+  const url=$('chapterUrl').value.trim();if(!url)return alert('Paste a NovelPing or 69shuba.com book/chapter URL.');
   const btn=$('fetchChapterBtn');btn.disabled=true;panel.hidden=true;$('fetchStatus').textContent='Discovering...';
   try{
-   const d=await api('/api/fetch-chapter',{method:'POST',body:JSON.stringify({url})});
+   const d=await fetchWithBrowserVerification(url);
    if(!d.series){$('source').value=d.source||'';if(d.number)$('episodeNumber').value=d.number;if(d.title)$('episodeTitle').value=d.title;if(typeof updateStats==='function')updateStats();$('fetchStatus').textContent='Fetched Chapter '+(d.number||'')+' • '+Number(d.sourceChars||0).toLocaleString()+' characters';if(typeof setStatus==='function')setStatus('Loaded into Original; not saved yet.',true);return}
    if(!novelId())throw Error('Select a novel first.');
    const list=await api('/api/episodes/'+encodeURIComponent(novelId())+'/list');existing=new Set(list.map(e=>Number(e.number)));discovery=d;
