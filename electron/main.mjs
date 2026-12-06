@@ -122,9 +122,11 @@ if (!app.requestSingleInstanceLock()) {
             webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
           });
           verifyWindow.loadURL(url);
+          const verifySession = verifyWindow.webContents.session;
           verifyWindow.on('closed', async () => {
             try {
-              const cookies = await verifyWindow.webContents.session.cookies.get({ domain: '69shuba.com' });
+              const allCookies = await verifySession.cookies.get({});
+              const cookies = allCookies.filter(cookie => String(cookie.domain || '').replace(/^\\./, '').endsWith('69shuba.com'));
               const cookieHeader = cookies.map(cookie => cookie.name + '=' + cookie.value).join('; ');
               await fetch(BASE_URL + '/api/69shuba/session', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
