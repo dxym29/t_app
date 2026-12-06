@@ -133,8 +133,8 @@ function parse69Content(html,url){
  best.find('script,style,noscript,nav,header,footer,button,form,aside,iframe,.ad,.ads,[class*="ad-"]').remove();
  const paragraphs=[];best.find('p').each((_,el)=>{const t=cleanText($(el).text());if(t.length>1)paragraphs.push(t)});
  const source=(paragraphs.length>1?paragraphs.join('\n\n'):cleanText(best.text())).trim();
- const parts=new URL(url).pathname.split('/').filter(Boolean),n=parts.length>=3&&parts[0]==='txt'?parts[2]:null;
- return {title,number:n?Number(n):null,source,sourceChars:Array.from(source).length};
+ const hasChapterNumber=/第\s*[零〇一二两三四五六七八九十百千万\d]+\s*(?:章|回|节|話|话)|\d{1,6}\s*(?:章|回|节|話|话)/.test(title);
+ return {title,number:hasChapterNumber?parse69ChapterNumber(title,0):null,source,sourceChars:Array.from(source).length};
 }
 async function fetch69shuba(url){
  const u=new URL(url);if(!is69shuba(url))throw new Error('Not a 69shuba URL.');
