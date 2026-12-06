@@ -115,7 +115,7 @@ async function fetch69shuba(url){
  const u=new URL(url);if(!is69shuba(url))throw new Error('Not a 69shuba URL.');
  const html=await fetch69Page(u.toString());
  const pathParts=u.pathname.split('/').filter(Boolean);
- const isBookPage=pathParts.length===1&&/^\\d+\\.html?$/i.test(pathParts[0])&&u.pathname.startsWith('/book/');
+ const isBookPage=pathParts.length===2&&pathParts[0]==='book'&&/^\\d+\\.html?$/i.test(pathParts[1]);
  if(!isBookPage){
   const page=parse69Content(html,u.toString());
   if(page.source.length>=80)return page;
