@@ -2,6 +2,10 @@ import * as cheerio from 'cheerio';
 
 function cleanText(s=''){return String(s).replace(/\u00a0/g,' ').replace(/[ \t]+/g,' ').replace(/\n[ \t]+/g,'\n').replace(/\n{3,}/g,'\n\n').trim()}
 function sleep(ms){return new Promise(r=>setTimeout(r,ms))}
+let shubaCookie='';
+export function set69shubaCookie(value=''){shubaCookie=String(value||'').slice(0,12000)}
+function is69shuba(url){try{return /(^|\\.)69shuba\\.com$/i.test(new URL(url).hostname)}catch{return false}}
+function isCloudflarePage(html){return /Just a moment|cf-chl-|challenge-platform|cdn-cgi\\/challenge|turnstile/i.test(String(html||''))}
 function looksLikeNovelPing(url){try{const u=new URL(url);return u.hostname==='novelping.com'||u.hostname.endsWith('.novelping.com')}catch{return false}}
 function isChapterUrl(url){try{return /\/chapter-/i.test(new URL(url).pathname)}catch{return false}}
 function chapterNumberFromUrl(url){const m=String(url).match(/\/chapter-(\d+)/i);return m?Number(m[1]):null}
@@ -62,4 +66,60 @@ async function discoverSeries(url){
   return{chapters,stats,method,archiveChars:archive.archiveChars||0,archiveUrl:archive.archiveUrl||null,archiveAttempts:archive.attempts||[]};
 }
 
-export async function fetchNovelPingChapter(url){if(!looksLikeNovelPing(url))throw new Error('For this importer, only NovelPing URLs are supported.');const u=new URL(url);if(isChapterUrl(url))return fetchChapterDirect(u.toString());const r=await discoverSeries(u.toString());return{series:true,title:cleanText(u.pathname.split('/').filter(Boolean).pop()||'NovelPing Series'),number:null,chapters:r.chapters,chapterCount:r.chapters.length,discovery:r.stats,discoveryMethod:r.method,archiveChars:r.archiveChars,archiveAttempts:r.archiveAttempts}}
+
+async function fetch69Page(url){
+ const h={...headers,'Referer':'https://www.69shuba.com/',...(shubaCookie?{Cookie:shubaCookie}:{})};
+ const {response,text}=await fetchText(url,h,30000);
+ if(/Just a moment|cf-chl-|challenge-platform|cdn-cgi\/challenge|turnstile/i.test(text)){
+  const e=new Error('69shuba requires browser verification. Complete the check in the opened browser, then retry.');e.code='VERIFICATION_REQUIRED';e.verifyUrl=url;throw e;
+ }
+ if(!response.ok)throw new Error('69shuba returned HTTP '+response.status);
+ return text;
+}
+function parse69ChapterNumber(title,url,index){
+ const s=String(title||'')+' '+String(url||'');
+ const m=s.match(/(?:第\s*)?(\d{1,6})\s*(?:章|回|节|話|话)?/);
+ return m?Number(m[1]):index+1;
+}
+function parse69Book(html,baseUrl){
+ const $=cheerio.load(html);
+ const title=cleanText($('h1').first().text())||cleanText($('h3').first().text())||cleanText($('title').text()).replace(/[-_].*$/,'');
+ const found=new Map();
+ const selectors=['#catalog a[href]','#catalog ul a[href]','.catalog a[href]','.catalog ul a[href]','#list a[href]','.listmain a[href]','a[href*="/read/"]','a[href*="/chapter/"]'];
+ let index=0;
+ for(const selector of selectors)$(selector).each((_,el)=>{
+  const href=$(el).attr('href');if(!href)return;
+  try{
+   const u=new URL(href,baseUrl);if(!/69shuba\.com$/i.test(u.hostname))return;
+   const label=cleanText($(el).text())||cleanText($(el).attr('title'));if(!label)return;
+   if(u.pathname==='/book/'+new URL(baseUrl).pathname.split('/').filter(Boolean)[1]+'.htm')return;
+   const number=parse69ChapterNumber(label,u.toString(),index++);
+   if(!found.has(u.toString()))found.set(u.toString(),{url:u.toString(),number,title:label});
+  }catch{}
+ });
+ return {title,chapters:[...found.values()].sort((a,b)=>a.number-b.number)};
+}
+function parse69Content(html,url){
+ const $=cheerio.load(html);
+ const title=cleanText($('h1').first().text())||cleanText($('.txtnav h2').first().text())||cleanText($('title').text());
+ const selectors=['.txtnav','#content','#chaptercontent','.chapter-content','.content','article'];
+ let best=null,bestLen=0;
+ for(const selector of selectors)$(selector).each((_,el)=>{const len=cleanText($(el).text()).length;if(len>bestLen){best=$(el);bestLen=len}});
+ if(!best||bestLen<80)return {title,source:''};
+ best.find('script,style,noscript,nav,header,footer,button,form,aside,iframe,.ad,.ads,[class*="ad-"]').remove();
+ const paragraphs=[];best.find('p').each((_,el)=>{const t=cleanText($(el).text());if(t.length>1)paragraphs.push(t)});
+ const source=(paragraphs.length>1?paragraphs.join('\n\n'):cleanText(best.text())).trim();
+ const n=(String(url).match(/(?:chapter|read|\/)(\d{3,})(?:\.html?|\/|$)/i)||[])[1];
+ return {title,number:n?Number(n):null,source,sourceChars:Array.from(source).length};
+}
+async function fetch69shuba(url){
+ const u=new URL(url);if(!is69shuba(url))throw new Error('Not a 69shuba URL.');
+ const html=await fetch69Page(u.toString());
+ const page=parse69Content(html,u.toString());
+ if(page.source.length>=80)return page;
+ const parsed=parse69Book(html,u.toString());
+ if(!parsed.chapters.length)throw new Error('69shuba page opened, but no chapter links were found. Verify the site page structure or complete browser verification.');
+ return {series:true,title:parsed.title||'69shuba Novel',number:null,chapters:parsed.chapters,chapterCount:parsed.chapters.length,discovery:{count:parsed.chapters.length,min:parsed.chapters[0]?.number??null,max:parsed.chapters.at(-1)?.number??null,gaps:0,largestGap:0},discoveryMethod:'69shuba-book-catalog'};
+}
+
+export async function fetchNovelPingChapter(url){if(is69shuba(url))return fetch69shuba(url);if(!looksLikeNovelPing(url))throw new Error('Supported sources: NovelPing and 69shuba.com.');const u=new URL(url);if(isChapterUrl(url))return fetchChapterDirect(u.toString());const r=await discoverSeries(u.toString());return{series:true,title:cleanText(u.pathname.split('/').filter(Boolean).pop()||'NovelPing Series'),number:null,chapters:r.chapters,chapterCount:r.chapters.length,discovery:r.stats,discoveryMethod:r.method,archiveChars:r.archiveChars,archiveAttempts:r.archiveAttempts}}
