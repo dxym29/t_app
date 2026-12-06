@@ -121,8 +121,22 @@ if (!app.requestSingleInstanceLock()) {
             title: '69书吧 — Browser Verification',
             webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
           });
-          verifyWindow.loadURL(url);
           const verifySession = verifyWindow.webContents.session;
+          verifyWindow.webContents.on('did-finish-load', async () => {
+            try {
+              const pageUrl = verifyWindow.webContents.getURL();
+              const html = await verifyWindow.webContents.executeJavaScript('document.documentElement ? document.documentElement.outerHTML : ""');
+              const response = await fetch(BASE_URL + '/api/69shuba/page', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url: pageUrl, html }), signal: AbortSignal.timeout(15000)
+              });
+              const result = await response.json().catch(() => ({}));
+              await writeStartupLog('69shuba browser page transferred: ' + pageUrl + ' (' + html.length + ' chars; accepted=' + Boolean(result.ok) + ').');
+            } catch (error) {
+              await writeStartupLog('69shuba browser page transfer failed: ' + String(error?.message || error));
+            }
+          });
+          verifyWindow.loadURL(url);
           verifyWindow.on('closed', async () => {
             try {
               const allCookies = await verifySession.cookies.get({});
