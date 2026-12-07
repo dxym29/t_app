@@ -25,10 +25,10 @@ async function cleanFetchedRawText(raw){
   return text;
 }
 `;
-const fetchMarker=`app.post('/api/fetch-chapter',async(req,res)=>{try{const {url}=req.body;if(!url?.trim())return res.status(400).json({error:'Chapter URL is required'});const result=await fetchNovelPingChapter(url.trim());res.json(result)}catch(e){if(e?.code==='VERIFICATION_REQUIRED')return res.json({needsVerification:true,verifyUrl:e.verifyUrl||req.body?.url});fail(res,e)}});`;
 const cleanMarker=`app.post('/api/clean-chapter',async(req,res)=>{try{const {source}=req.body;if(!source?.trim())return res.status(400).json({error:'Source text is required'});const cleanedSource=await cleanFetchedRawText(String(source));res.json({source:cleanedSource,sourceChars:countChars(cleanedSource),rawSourceChars:countChars(String(source)),cleaned:true})}catch(e){fail(res,e)}});`;
-if(!source.includes(fetchMarker))throw new Error('Could not install /api/clean-chapter: current /api/fetch-chapter route signature did not match.');
-source = source.replace(bootReadLine, bootReadLine+'\n'+`source=source.replace(${JSON.stringify(fetchMarker)},${JSON.stringify(rawCleanHelper+'\n'+fetchMarker+'\n'+cleanMarker)});`);
+const routeAnchor=`app.post('/api/translate'`;
+if(!source.includes(routeAnchor))throw new Error('Could not install /api/clean-chapter: stable /api/translate route anchor not found.');
+source = source.replace(bootReadLine, bootReadLine+'\\n'+`source=source.replace(${JSON.stringify(routeAnchor)},${JSON.stringify(rawCleanHelper+'\\n'+cleanMarker+'\\n'+routeAnchor)});`);
 
 // NameLock validation/recovery is maintained in boot.mjs itself. Do not patch
 // stale signatures here: boot.mjs builds the runtime from the current server source.
