@@ -13,13 +13,9 @@ export function set69shubaPage(url,html=''){
   const u=new URL(url);if(!is69shuba(u.toString()))return false;
   const body=String(html||'');if(body.length<100||body.length>15_000_000)return false;
   const key=shubaPageKey(u.toString());
+  // Cache only the exact rendered URL. The book index (.htm) and full
+  // chapter catalog (trailing slash) are different pages and must never alias.
   shubaBrowserPages.set(key,body);
-  const bookMatch=u.pathname.match(/^\/book\/(\d+)(?:\.htm?l?|\/?)$/i);
-  if(bookMatch){
-   const base=u.origin+'/book/'+bookMatch[1];
-   shubaBrowserPages.set(shubaPageKey(base+'.htm'),body);
-   shubaBrowserPages.set(shubaPageKey(base+'/'),body);
-  }
   while(shubaBrowserPages.size>30)shubaBrowserPages.delete(shubaBrowserPages.keys().next().value);
   return true;
  }catch{return false}
