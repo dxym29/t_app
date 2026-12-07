@@ -117,7 +117,8 @@ function parse69Book(html,baseUrl,bookId){
  const $=cheerio.load(html);
  const title=cleanText($('h1').first().text())||cleanText($('h3').first().text())||cleanText($('title').text()).replace(/[-_].*$/,'');
  const found=new Map();let index=0;
- const chapterPath=new RegExp('^/txt/'+String(bookId)+'/[0-9]+/? $('a[href]').each((_,el)=>{
+ const chapterPath=new RegExp('^/txt/'+String(bookId)+'/[0-9]+/?');
+ $('a[href]').each((_,el)=>{
   const href=$(el).attr('href');if(!href)return;
   try{
    const u=new URL(href,baseUrl);if(!/(^|\.)69shuba\.com$/i.test(u.hostname)||!chapterPath.test(u.pathname))return;
