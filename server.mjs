@@ -116,7 +116,7 @@ EXCLUDE:
 
 RULES:
 - Each entity appears once. Prefer its full canonical source spelling.
-- Return at most 30 candidates, prioritizing recurring and story-critical named entities.
+- Return at most 90 candidates, prioritizing recurring and story-critical named entities.
 - Suggested Myanmar translations must be concise, natural and consistent with the entity type.
 - Do not translate the story or summarize the chapter.
 - Return exactly one valid JSON object, no Markdown or commentary.
@@ -286,8 +286,8 @@ app.put('/api/novels/:id',async(req,res)=>{try{res.json(await q(supabase.from('n
 app.post('/api/novels/:id/auto-style',async(req,res)=>{try{
  const novel=await q(supabase.from('novels').select('id,name,style').eq('id',req.params.id).single());
  if(String(novel.style||'').trim())return res.json({style:novel.style,generated:false,existing:true});
- const episodes=await q(supabase.from('episodes').select('number,title,source').eq('novel_id',req.params.id).order('number').limit(3));
- const samples=(episodes||[]).filter(x=>String(x.source||'').trim()).map(x=>'CHAPTER '+x.number+(x.title?' — '+x.title:'')+'\n'+String(x.source).slice(0,6500));
+ const episodes=await q(supabase.from('episodes').select('number,title,source').eq('novel_id',req.params.id).order('number').limit(30));
+ const samples=(episodes||[]).filter(x=>String(x.source||'').trim()).slice(0,3).map(x=>'CHAPTER '+x.number+(x.title?' — '+x.title:'')+'\n'+String(x.source).slice(0,6500));
  if(!samples.length)return res.status(400).json({error:'No source chapters are available to analyze for a novel style.'});
  const prompt=`You are a professional literary-style analyst for a Myanmar webnovel translation system.
 
@@ -377,7 +377,7 @@ app.post('/api/translate',async(req,res)=>{try{
 function parseGlossaryJson(text){const raw=String(text||'').trim().replace(/^\uFEFF/,'').replace(/^\`\`\`(?:json)?\s*/i,'').replace(/\s*\`\`\`$/,'').trim();try{return JSON.parse(raw)}catch(firstError){const start=raw.indexOf('{');if(start<0)throw firstError;let depth=0,inString=false,escaped=false;for(let i=start;i<raw.length;i++){const ch=raw[i];if(inString){if(escaped)escaped=false;else if(ch==='\\')escaped=true;else if(ch==='"')inString=false;continue}if(ch==='"'){inString=true;continue}if(ch==='{')depth++;else if(ch==='}'&&--depth===0){const candidate=raw.slice(start,i+1);try{return JSON.parse(candidate)}catch{return JSON.parse(candidate.replace(/,\s*([}\]])/g,'$1'))}}}throw firstError}}
 app.post('/api/extract-glossary',async(req,res)=>{try{const {source}=req.body;if(!source?.trim())return res.status(400).json({error:'Source is required'});const r=await runTwoModelTask(primaryAiGlossary,glossaryPrompt(source),'GLOSSARY');let data;try{data=parseGlossaryJson(r.text)}catch{throw new Error('Glossary AI returned invalid JSON. Please try again.')}if(!validateGlossaryObject(data))throw new Error('Glossary AI returned an invalid format.');res.json({glossary:data,model:r.model,sourceChars:countChars(source)})}catch(e){fail(res,e)}});
 function normalizeGlossaryKey(value){return String(value||'').normalize('NFKC').replace(/[“”"'’]/g,'').replace(/\s+/g,' ').trim().toLowerCase()}
-function glossaryLimitForChapter(chapterNo){const n=Math.max(1,Number(chapterNo)||1);if(n<=100)return 30;if(n<=200)return 55;return 70}
+function glossaryLimitForChapter(chapterNo){const n=Math.max(1,Number(chapterNo)||1);if(n<=100)return 90;if(n<=200)return 165;return 210}
 async function addAutoGlossaryForChapter(novelId,chapterNo,source){
  const existing=await q(supabase.from('glossary_terms').select('id,type,original,translation').eq('novel_id',novelId).order('created_at'));
  const seenOriginal=new Set(existing.map(x=>normalizeGlossaryKey(x.original)).filter(Boolean));
