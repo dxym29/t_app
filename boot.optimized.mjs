@@ -28,7 +28,7 @@ async function cleanFetchedRawText(raw){
 const cleanMarker=`app.post('/api/clean-chapter',async(req,res)=>{try{const {source}=req.body;if(!source?.trim())return res.status(400).json({error:'Source text is required'});const cleanedSource=await cleanFetchedRawText(String(source));res.json({source:cleanedSource,sourceChars:countChars(cleanedSource),rawSourceChars:countChars(String(source)),cleaned:true})}catch(e){fail(res,e)}});`;
 const routeAnchor=`app.post('/api/translate'`;
 if(!source.includes(routeAnchor))throw new Error('Could not install /api/clean-chapter: stable /api/translate route anchor not found.');
-source = source.replace(bootReadLine, bootReadLine+'\\n'+`source=source.replace(${JSON.stringify(routeAnchor)},${JSON.stringify(rawCleanHelper+'\\n'+cleanMarker+'\\n'+routeAnchor)});`);
+source = source.replace(bootReadLine, bootReadLine+'\n'+`source=source.replace(${JSON.stringify(routeAnchor)},${JSON.stringify(rawCleanHelper+'\n'+cleanMarker+'\n'+routeAnchor)});`);
 
 // NameLock validation/recovery is maintained in boot.mjs itself. Do not patch
 // stale signatures here: boot.mjs builds the runtime from the current server source.
