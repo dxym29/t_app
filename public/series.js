@@ -43,16 +43,30 @@
  async function importSelected(autoImport=false){
   const chosen=(autoImport?newOnes():newOnes().filter(c=>selected.has(c.url)));if(!chosen.length){$('fetchStatus').textContent='No new chapters to import.';return;}
   if(!autoImport&&!confirm('Fetch '+chosen.length+' selected chapters? Existing chapters will not be overwritten.'))return;
-  const btn=$('fetchSelectedBtn');btn.dataset.busy='1';refresh();let ok=0,failed=0;const errors=[];
+  const btn=$('fetchSelectedBtn');btn.dataset.busy='1';refresh();let ok=0,failed=0,done=0;const errors=[];
   try{
-   for(const c of chosen){
-    $('fetchStatus').textContent='Fetching Chapter '+c.number+' ('+(ok+failed+1)+'/'+chosen.length+')...';
-    try{const d=await fetchOne(c);await api('/api/episodes/'+encodeURIComponent(novelId()),{method:'POST',body:JSON.stringify({number:Number(c.number),title:d.title||c.title||'Chapter '+c.number,source:d.source,translation:''})});existing.add(Number(c.number));selected.delete(c.url);ok++}
-    catch(e){failed++;errors.push('#'+c.number+': '+e.message)}
-    refresh();await sleep(300);
+   const is69=discovery?.discoveryMethod==='69shuba-book-catalog';
+   const save=async c=>{
+    let last;
+    for(let attempt=1;attempt<=(is69?2:3);attempt++){
+     try{
+      const d=is69?await fetchWithBrowserVerification(c.url):await fetchOne(c);
+      if(!d.source||d.source.length<50)throw Error('Source is empty or too short');
+      await api('/api/episodes/'+encodeURIComponent(novelId()),{method:'POST',body:JSON.stringify({number:Number(c.number),title:d.title||c.title||'Chapter '+c.number,source:d.source,translation:''})});
+      existing.add(Number(c.number));selected.delete(c.url);ok++;return;
+     }catch(e){last=e;if(attempt<(is69?2:3))await sleep(is69?900:2500*attempt)}
+    }
+    failed++;errors.push('#'+c.number+': '+(last?.message||'Fetch failed'));
+   };
+   if(is69){
+    let next=0;
+    const worker=async()=>{while(true){const index=next++;if(index>=chosen.length)return;const c=chosen[index];await save(c);done++;$('fetchStatus').textContent='69shuba Fetching '+done+'/'+chosen.length+' • Imported '+ok+' • Failed '+failed;refresh();}};
+    await Promise.all(Array.from({length:Math.min(3,chosen.length)},worker));
+   }else{
+    for(const c of chosen){await save(c);done++;$('fetchStatus').textContent='Fetching Chapter '+c.number+' ('+done+'/'+chosen.length+')...';refresh();await sleep(300)}
    }
    if(typeof loadNovel==='function')await loadNovel();render();
-   $('fetchStatus').textContent='Selected fetch complete • '+ok+' imported • '+failed+' failed';
+   $('fetchStatus').textContent=(is69?'69shuba':'Selected')+' fetch complete • '+ok+' imported • '+failed+' failed';
    if(typeof setStatus==='function')setStatus(errors.length?errors.slice(0,8).join(' | '):'Selected chapters imported.',failed===0);
   }finally{btn.dataset.busy='0';refresh()}
  }
