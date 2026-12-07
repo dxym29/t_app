@@ -1,39 +1,4 @@
-import fs from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
-
-const root = path.dirname(fileURLToPath(import.meta.url));
-const originalPath = path.join(root, 'boot.mjs');
-const patchedPath = path.join(root, '.boot.optimized.runtime.mjs');
-
-let source = await fs.readFile(originalPath, 'utf8');
-
-const bootReadLine = `let source=await fs.readFile(sourcePath,'utf8');`;
-if(!source.includes(bootReadLine))throw new Error('Could not locate boot.mjs source loader.');
-
-// Batch cleaning is a separate stage. Fetch stays fast/pure; batch calls
-// /api/clean-chapter only when it reaches a chapter.
-// Primary: AI #2 glossary API. Fallback: the same API/client used by
-// Myanmar -> Myanmar polishing (AI #3), including its own fallback API.
-const rawCleanHelper = `
-function rawCleanPrompt(raw){return "You are a careful web-novel text extractor.\\nThe input may contain chapter-story text mixed with website navigation, advertisements, page controls, URLs, scripts, and other page noise.\\n\\nYOUR ONLY JOB:\\nRemove content that is clearly part of the website interface and keep the complete chapter text.\\n\\nREMOVE ONLY CLEAR WEBSITE NOISE:\\n- Navigation menus, login/register prompts, buttons, page controls, URLs, advertisements, repeated headers/footers, and recommendation links.\\n- HTML, CSS, JavaScript, tracking snippets, and obvious website scripts.\\n- Repeated website labels such as previous/next chapter controls when they are not part of the story.\\n\\nPRESERVE THE STORY EXACTLY IN MEANING AND ORDER:\\n- Keep every story paragraph, sentence, dialogue line, inner thought, scene, and ending.\\n- Keep all character names, pronouns, relationships, titles, ranks, numbers, dates, places, and terminology unchanged.\\n- Keep foreign-language words or sentences that appear in the story.\\n- Keep author notes or translator notes when they are included as part of the chapter.\\n- Keep unusual, awkward, or grammatically incorrect wording in the original source language if it may be part of the story. Do not rewrite, translate, or polish it.\\n\\nSTRICT RULES:\\n- Do not summarize, shorten, paraphrase, translate, correct grammar, improve style, or invent missing text.\\n- Do not remove a sentence merely because it looks strange or unrelated; if unsure whether text is story content, PRESERVE IT.\\n- Keep the original paragraph order and preserve the beginning and ending of the chapter.\\n- You may fix only obvious extraction damage such as broken spacing or line breaks, without changing wording.\\n\\nOUTPUT:\\nReturn only the complete chapter text with clearly identifiable website noise removed.\\n\\nRAW TEXT:\\n"+String(raw||'')}
-async function cleanFetchedRawText(raw){
-  const prompt=rawCleanPrompt(String(raw||''));
-  const r=await runTwoModelTask(primaryAiGlossary,prompt,'RAW_CLEAN');
-  const text=String(r.text||'').trim();
-  if(!text)throw new Error('Raw cleaning AI returned empty output.');
-  return text;
-}
-`;
-const cleanMarker=`app.post('/api/clean-chapter',async(req,res)=>{try{const {source}=req.body;if(!source?.trim())return res.status(400).json({error:'Source text is required'});const cleanedSource=await cleanFetchedRawText(String(source));res.json({source:cleanedSource,sourceChars:countChars(cleanedSource),rawSourceChars:countChars(String(source)),cleaned:true})}catch(e){fail(res,e)}});`;
-const routeAnchor=`app.post('/api/translate'`;
-if(!source.includes(routeAnchor))throw new Error('Could not install /api/clean-chapter: stable /api/translate route anchor not found.');
-source = source.replace(bootReadLine, bootReadLine+'\n'+`source=source.replace(${JSON.stringify(routeAnchor)},${JSON.stringify(rawCleanHelper+'\n'+cleanMarker+'\n'+routeAnchor)});`);
-
-// NameLock validation/recovery is maintained in boot.mjs itself. Do not patch
-// stale signatures here: boot.mjs builds the runtime from the current server source.
-
-// Excel export is maintained directly in server.mjs.
-
-await fs.writeFile(patchedPath, source, 'utf8');
-await import(pathToFileURL(patchedPath).href + `?optimized=${Date.now()}`);
+const root=path.dirname(fileURLToPath(import.meta.url));
+await import(pathToFileURL(path.join(root,'boot.mjs')).href + `?optimized=${Date.now()}`);
