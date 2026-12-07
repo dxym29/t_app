@@ -122,6 +122,14 @@ if (!app.requestSingleInstanceLock()) {
           // must never create one BrowserWindow per chapter.
           if (shubaVerifyWindow && !shubaVerifyWindow.isDestroyed()) {
             if (shubaVerifyWindow.isMinimized()) shubaVerifyWindow.restore();
+            // Reuse the same BrowserWindow, but navigate it to the exact URL
+            // that needs verification so its rendered HTML can be handed to
+            // the backend cache. Merely focusing the old catalog page meant
+            // chapter requests kept retrying against Cloudflare.
+            const currentUrl = shubaVerifyWindow.webContents.getURL();
+            if (currentUrl !== url && !shubaVerifyWindow.webContents.isLoading()) {
+              shubaVerifyWindow.loadURL(url).catch(error => writeStartupLog('69shuba verification navigation failed: ' + String(error?.message || error)));
+            }
             shubaVerifyWindow.focus();
             return { action: 'deny' };
           }
