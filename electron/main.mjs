@@ -12,6 +12,7 @@ const PORT = 43127;
 app.setPath('userData', path.join(app.getPath('appData'), 'Webnovel Translator'));
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 let mainWindow;
+let shubaVerifyWindow = null;
 
 async function writeStartupLog(message) {
   try {
@@ -116,7 +117,15 @@ if (!app.requestSingleInstanceLock()) {
         let host = '';
         try { host = new URL(url).hostname; } catch {}
         if (host === 'www.69shuba.com' || host === '69shuba.com' || host.endsWith('.69shuba.com')) {
-          const verifyWindow = new BrowserWindow({
+          // Reuse one verification window for the whole import batch. The
+          // renderer may request verification for every chapter, but that
+          // must never create one BrowserWindow per chapter.
+          if (shubaVerifyWindow && !shubaVerifyWindow.isDestroyed()) {
+            if (shubaVerifyWindow.isMinimized()) shubaVerifyWindow.restore();
+            shubaVerifyWindow.focus();
+            return { action: 'deny' };
+          }
+          const verifyWindow = shubaVerifyWindow = new BrowserWindow({
             parent: mainWindow, width: 1120, height: 820, show: true,
             title: '69书吧 — Browser Verification',
             webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
@@ -164,6 +173,7 @@ if (!app.requestSingleInstanceLock()) {
           verifyWindow.on('closed', async () => {
             clearInterval(syncTimer);
             await sync69shubaSession(false);
+            if (shubaVerifyWindow === verifyWindow) shubaVerifyWindow = null;
           });
           return { action: 'deny' };
         }
