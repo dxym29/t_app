@@ -355,6 +355,11 @@ app.post('/api/69shuba/session',async(req,res)=>{try{set69shubaCookie(req.body?.
 app.post('/api/69shuba/page',async(req,res)=>{try{const ok=set69shubaPage(req.body?.url||'',req.body?.html||'');res.json({ok})}catch(e){fail(res,e)}});
 app.post('/api/fetch-chapter',async(req,res)=>{try{const {url}=req.body;if(!url?.trim())return res.status(400).json({error:'Chapter URL is required'});const result=await fetchNovelPingChapter(url.trim());res.json(result)}catch(e){if(e?.code==='VERIFICATION_REQUIRED')return res.json({needsVerification:true,verifyUrl:e.verifyUrl||req.body?.url});fail(res,e)}});
 
+
+function rawCleanPrompt(raw){return "You are a careful web-novel text extractor.\nRemove only clearly identifiable website navigation, advertisements, page controls, URLs, scripts, repeated headers/footers, and recommendation links. Preserve the complete story in its original language, wording, paragraph order, names, dialogue, notes, and ending. Do not translate, summarize, paraphrase, polish, correct grammar, or invent text. If unsure whether text is story content, preserve it. Return only the cleaned chapter text.\n\nRAW TEXT:\n"+String(raw||'')}
+async function cleanFetchedRawText(raw){const r=await runTwoModelTask(primaryAiGlossary,rawCleanPrompt(raw),'RAW_CLEAN');const text=String(r.text||'').trim();if(!text)throw new Error('Raw cleaning AI returned empty output.');return text}
+app.post('/api/clean-chapter',async(req,res)=>{try{const {source}=req.body;if(!String(source||'').trim())return res.status(400).json({error:'Source text is required'});const cleanedSource=await cleanFetchedRawText(String(source));res.json({source:cleanedSource,sourceChars:countChars(cleanedSource),rawSourceChars:countChars(String(source)),cleaned:true})}catch(e){fail(res,e)}});
+
 app.post('/api/translate',async(req,res)=>{try{
  const {novelId,episodeId,source,deferSave=false}=req.body;
  if(!novelId||!String(source||'').trim())return res.status(400).json({error:'Novel and source are required'});
