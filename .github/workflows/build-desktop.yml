@@ -3,7 +3,8 @@ name: Build Windows Desktop App
 on:
   push:
     branches:
-      - desktop-exe-migration\n      - nsfw-tencent-hymt3
+      - desktop-exe-migration
+      - nsfw-tencent-hymt3
   workflow_dispatch:
 
 permissions:
