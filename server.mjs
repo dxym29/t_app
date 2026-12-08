@@ -82,6 +82,98 @@ async function runTwoModelTask(primaryAi,prompt,tag){
  failure.code='QUOTA_EXHAUSTED';failure.cause=lastError;throw failure;
 }
 async function runPolishTask(prompt,tag){return runTwoModelTask(primaryAiPolish,prompt,tag)}
+const TENCENT_BASE_URL=String(process.env.TENCENT_TOKENHUB_BASE_URL||'https://tokenhub-intl.tencentmaas.com/v1').replace(/\\/+$/,'');
+const TENCENT_MODEL=String(process.env.TENCENT_HYMT3_MODEL||'hy-mt3-pro').trim();
+function splitHyMt3Source(input,maxChars){
+ const chars=Array.from(String(input||'')),chunks=[];
+ while(chars.length){
+  if(chars.length<=maxChars){chunks.push(chars.join(''));break;}
+  let cut=maxChars;
+  for(let i=maxChars-1;i>=Math.floor(maxChars*.55);i--){
+   if(/[\\s。！？.!?；;，,、]/u.test(chars[i])){cut=i+1;break;}
+  }
+  if(cut<1)cut=maxChars;
+  chunks.push(chars.slice(0,cut).join(''));
+  chars.splice(0,cut);
+ }
+ return chunks.filter(x=>x.length);
+}
+async function requestTencentHyMt3(chunk,previousContext=''){
+ const apiKey=String(process.env.TENCENT_TOKENHUB_API_KEY||process.env.TENCENT_API_KEY||'').trim();
+ if(!apiKey)throw new Error('Tencent Hy-MT3 API key is missing. Add TENCENT_TOKENHUB_API_KEY to the .env file and restart the app.');
+ const sourceLanguage=sourceLanguageName(chunk);
+ const nameLockInstruction=/\\[\\[NAMELOCK_\\d{3}\\]\\]/.test(chunk)
+  ? 'Copy every [[NAMELOCK_###]] token exactly, without translating, changing, adding, or removing it.':'';
+ const prompt=[
+  'Translate the source text into natural Myanmar (Burmese).',
+  'Detect the source language automatically and translate directly into Myanmar.',
+  'Preserve the complete meaning, all details, paragraph breaks, dialogue, punctuation, and line order. Do not summarize, omit, explain, or add anything.',
+  'Use natural Myanmar literary wording suitable for a web novel. Keep the output in Myanmar script except protected NameLock tokens.',
+  nameLockInstruction,
+  previousContext?'Previous translated context for terminology and continuity only (do not repeat it):\\n'+previousContext:'',
+  'Return only the Myanmar translation.',
+  'SOURCE TEXT:',
+  chunk
+ ].filter(Boolean).join('\\n\\n');
+ let lastError;
+ for(let attempt=1;attempt<=3;attempt++){
+  try{
+   const response=await fetch(TENCENT_BASE_URL+'/chat/completions',{
+    method:'POST',
+    headers:{'Authorization':'Bearer '+apiKey,'Content-Type':'application/json'},
+    body:JSON.stringify({model:TENCENT_MODEL,messages:[{role:'user',content:prompt}],temperature:0.2,max_tokens:4096,stream:false}),
+    signal:AbortSignal.timeout(120000)
+   });
+   const data=await response.json().catch(()=>({}));
+   if(!response.ok){
+    const detail=data?.error?.message||data?.message||('HTTP '+response.status);
+    const error=new Error('Tencent Hy-MT3 API '+response.status+': '+String(detail).slice(0,700));
+    error.status=response.status;
+    if(response.status===401||response.status===403||response.status===402||response.status===400)throw error;
+    lastError=error;
+   }else{
+    const content=data?.choices?.[0]?.message?.content;
+    const output=Array.isArray(content)?content.map(x=>x?.text||'').join(''):String(content||'');
+    if(!output.trim())throw new Error('Tencent Hy-MT3 returned an empty translation.');
+    const finishReason=String(data?.choices?.[0]?.finish_reason||'');
+    if(finishReason==='length')throw new Error('Tencent Hy-MT3 output reached the 4,096-token limit. The source segment will be split smaller and retried.');
+    return {text:output.trim(),model:data?.model||TENCENT_MODEL,usage:data?.usage||null};
+   }
+  }catch(error){
+   lastError=error;
+   if(error?.status===400||error?.status===401||error?.status===402||error?.status===403)throw error;
+   if(attempt<3)await sleep(attempt*1500);
+  }
+ }
+ throw lastError||new Error('Tencent Hy-MT3 request failed.');
+}
+async function runTencentHyMt3Task(source){
+ const input=String(source||'');
+ const cjk=(input.match(/[\\u3400-\\u4dbf\\u4e00-\\u9fff]/g)||[]).length;
+ const latin=(input.match(/[A-Za-z]/g)||[]).length;
+ const maxChars=cjk>Math.max(8,latin*.25)?850:1800;
+ let chunks=splitHyMt3Source(input,maxChars),outputs=[],previousContext='';
+ for(let i=0;i<chunks.length;i++){
+  console.log('Tencent Hy-MT3 Phase 1 segment '+(i+1)+'/'+chunks.length);
+  let result;
+  try{result=await requestTencentHyMt3(chunks[i],previousContext)}
+  catch(error){
+   if(String(error?.message||'').includes('split smaller')){
+    const smaller=splitHyMt3Source(chunks[i],Math.max(250,Math.floor(maxChars*.55)));
+    const nested=[];
+    for(const part of smaller){const r=await requestTencentHyMt3(part,previousContext);nested.push(r.text);previousContext=r.text.slice(-220)}
+    outputs.push(nested.join(''));continue;
+   }
+   throw error;
+  }
+  outputs.push(result.text);
+  previousContext=result.text.slice(-220);
+ }
+ const text=outputs.join('');
+ if(!text.trim())throw new Error('Tencent Hy-MT3 returned an empty chapter translation.');
+ return {text,model:TENCENT_MODEL,segments:chunks.length};
+}
+
 
 function buildNameLocks(g){const locks=[];let n=1;for(const [type,arr] of Object.entries(g||{}))for(const x of arr||[]){const original=String(x.original||'').trim(),translation=String(x.translation||'').trim();if(!original||!translation)continue;locks.push({type,original,translation,token:`[[NAMELOCK_${String(n++).padStart(3,'0')}]]`})}locks.sort((a,b)=>b.original.length-a.original.length);return locks}
 function filterGlossaryToSource(g,source){const text=String(source||'').toLocaleLowerCase();const out={};for(const [type,arr] of Object.entries(g||{}))out[type]=(arr||[]).filter(x=>{const original=String(x.original||'').trim();return original&&text.includes(original.toLocaleLowerCase())});return out}
@@ -362,23 +454,27 @@ async function cleanFetchedRawText(raw){const r=await runTwoModelTask(primaryAiG
 app.post('/api/clean-chapter',async(req,res)=>{try{const {source}=req.body;if(!String(source||'').trim())return res.status(400).json({error:'Source text is required'});const cleanedSource=await cleanFetchedRawText(String(source));res.json({source:cleanedSource,sourceChars:countChars(cleanedSource),rawSourceChars:countChars(String(source)),cleaned:true})}catch(e){fail(res,e)}});
 
 app.post('/api/translate',async(req,res)=>{try{
- const {novelId,episodeId,source,deferSave=false}=req.body;
+ const {novelId,episodeId,source,deferSave=false,provider='gemini'}=req.body;
  if(!novelId||!String(source||'').trim())return res.status(400).json({error:'Novel and source are required'});
+ if(!['gemini','tencent-hymt3'].includes(provider))return res.status(400).json({error:'Unsupported Phase 1 translation provider.'});
  const novel=await q(supabase.from('novels').select('*').eq('id',novelId).single());
  const allGlossary=await getGlossary(novelId),glossary=filterGlossaryToSource(allGlossary,source),locks=buildNameLocks(glossary);
  const lockedSource=lockText(source,locks),expected=new Map();
  for(const item of locks)expected.set(item.token,countToken(lockedSource,item.token));
- let result=await runTwoModelTask(primaryAiTranslate,masterPrompt({style:novel.style,glossary,locks,source:lockedSource,previousTail:'',sourceContext:''}),'TRANSLATE');
+ const runPhase1=async(text,activeLocks)=>provider==='tencent-hymt3'
+  ? await runTencentHyMt3Task(text)
+  : await runTwoModelTask(primaryAiTranslate,masterPrompt({style:novel.style,glossary,locks:activeLocks,source:text,previousTail:'',sourceContext:''}),'TRANSLATE');
+ let result=await runPhase1(lockedSource,locks);
  let output=String(result.text||'').trim(),nameLockFallback=false;
  if(!validateLockedOutput(output,locks,expected)){
   console.warn('PHASE 1: NameLock validation failed on the complete chapter; retrying once without NameLock.');
-  result=await runTwoModelTask(primaryAiTranslate,masterPrompt({style:novel.style,glossary,locks:[],source,previousTail:'',sourceContext:''}),'TRANSLATE_NO_NAMELOCK');
+  result=await runPhase1(source,[]);
   output=String(result.text||'').trim();
   nameLockFallback=true;
  }else output=restoreNameLocks(output,locks);
  if(!output)throw new Error('Phase 1 returned an empty full-chapter translation.');
  if(episodeId&&!deferSave)await q(supabase.from('episodes').update({source,translation:output,model:result.model,status:'translated',updated_at:new Date().toISOString()}).eq('id',episodeId).eq('novel_id',novelId));
- res.json({translation:output,model:result.model,sourceChars:countChars(source),pass1Chars:countChars(output),nameLockNeutralFallback:nameLockFallback});
+ res.json({translation:output,model:result.model,provider,sourceChars:countChars(source),pass1Chars:countChars(output),nameLockNeutralFallback:nameLockFallback});
 }catch(e){fail(res,e)}});
 function parseGlossaryJson(text){const raw=String(text||'').trim().replace(/^\uFEFF/,'').replace(/^\`\`\`(?:json)?\s*/i,'').replace(/\s*\`\`\`$/,'').trim();try{return JSON.parse(raw)}catch(firstError){const start=raw.indexOf('{');if(start<0)throw firstError;let depth=0,inString=false,escaped=false;for(let i=start;i<raw.length;i++){const ch=raw[i];if(inString){if(escaped)escaped=false;else if(ch==='\\')escaped=true;else if(ch==='"')inString=false;continue}if(ch==='"'){inString=true;continue}if(ch==='{')depth++;else if(ch==='}'&&--depth===0){const candidate=raw.slice(start,i+1);try{return JSON.parse(candidate)}catch{return JSON.parse(candidate.replace(/,\s*([}\]])/g,'$1'))}}}throw firstError}}
 app.post('/api/extract-glossary',async(req,res)=>{try{const {source}=req.body;if(!source?.trim())return res.status(400).json({error:'Source is required'});const r=await runTwoModelTask(primaryAiGlossary,glossaryPrompt(source),'GLOSSARY');let data;try{data=parseGlossaryJson(r.text)}catch{throw new Error('Glossary AI returned invalid JSON. Please try again.')}if(!validateGlossaryObject(data))throw new Error('Glossary AI returned an invalid format.');data=filterExtractedGlossaryToSource(data,source);res.json({glossary:data,model:r.model,sourceChars:countChars(source)})}catch(e){fail(res,e)}});
