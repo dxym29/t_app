@@ -1,5 +1,5 @@
 {
-  "name": "webnovel-translator",
+  "name": "webnovel-translator-nsfw",
   "version": "2.0.0",
   "type": "module",
   "scripts": {
@@ -22,8 +22,8 @@
     "electron-builder": "^26.0.12"
   },
   "build": {
-    "appId": "com.webnoveltranslator.desktop",
-    "productName": "Webnovel Translator",
+    "appId": "com.webnoveltranslator.nsfw",
+    "productName": "Webnovel Translator NSFW",
     "directories": {
       "output": "dist"
     },
@@ -53,4 +53,4 @@
       "createStartMenuShortcut": true
     }
   }
-}
+}\n
