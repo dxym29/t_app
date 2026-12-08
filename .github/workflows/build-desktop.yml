@@ -3,7 +3,7 @@ name: Build Windows Desktop App
 on:
   push:
     branches:
-      - desktop-exe-migration
+      - desktop-exe-migration\n      - nsfw-tencent-hymt3
   workflow_dispatch:
 
 permissions:
@@ -32,7 +32,7 @@ jobs:
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
-          name: webnovel-translator-windows
+          name: webnovel-translator-nsfw-windows
           path: dist/*.exe
           if-no-files-found: error
           retention-days: 14
