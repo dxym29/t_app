@@ -64,7 +64,7 @@ if (!app.requestSingleInstanceLock()) {
         try {
           template = await fs.readFile(legacyEnvPath, 'utf8');
           if (!/^TENCENT_TOKENHUB_API_KEY=/m.test(template)) {
-            template += '\\n\\n# Tencent TokenHub — NSFW Phase 1 translation only\\nTENCENT_TOKENHUB_API_KEY=\\nTENCENT_TOKENHUB_BASE_URL=https://tokenhub-intl.tencentmaas.com/v1\\nTENCENT_HYMT3_MODEL=hy-mt3-pro\\n';
+            template += '\n\n# Tencent TokenHub — NSFW Phase 1 translation only\nTENCENT_TOKENHUB_API_KEY=\nTENCENT_TOKENHUB_BASE_URL=https://tokenhub-intl.tencentmaas.com/v1\nTENCENT_HYMT3_MODEL=hy-mt3-pro\n';
           }
         } catch {
           template = await fs.readFile(templatePath, 'utf8');
