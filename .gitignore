@@ -2,3 +2,6 @@
 node_modules/
 *.log
 data/*.json
+# Local SQLite database files must never be committed
+data/*.sqlite
+data/*.sqlite-*
