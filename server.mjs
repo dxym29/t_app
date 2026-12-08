@@ -53,7 +53,7 @@ function isProhibitedContent(error){
  const message=String(error?.message||error||'').toUpperCase();
  return code==='PROHIBITED_CONTENT'||/PROHIBITED[_ ]CONTENT|SAFETY[_ ]BLOCK|BLOCK_REASON[^\\n]*SAFETY|FINISHREASON=SAFETY|FINISH REASON[^\\n]*SAFETY/.test(message);
 }
-const LOCAL_AI_BASE_URL=String(process.env.LOCAL_AI_BASE_URL||'http://127.0.0.1:11434').replace(/\\/+$/,'');
+const LOCAL_AI_BASE_URL=String(process.env.LOCAL_AI_BASE_URL||'http://127.0.0.1:11434').replace(/\/+$/,'');
 const LOCAL_HYMT3_MODEL=String(process.env.HYMT3_LOCAL_MODEL||'hy-mt3-7b').trim();
 async function runLocalHyMt3Task(prompt,tag,jsonMode=false){
  let response;
