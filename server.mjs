@@ -93,6 +93,9 @@ function splitHyMt3Source(input,maxChars){
    if(/[\s。！？.!?；;，,、]/u.test(chars[i])){cut=i+1;break;}
   }
   if(cut<1)cut=maxChars;
+  const prefix=chars.slice(0,cut).join('');
+  const tokenStart=prefix.lastIndexOf('[[NAMELOCK_');
+  if(tokenStart>=0&&!prefix.slice(tokenStart).includes(']]')&&tokenStart>0)cut=tokenStart;
   chunks.push(chars.slice(0,cut).join(''));
   chars.splice(0,cut);
  }
