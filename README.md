@@ -10,7 +10,7 @@ This is a separate app variant based on `desktop-exe-migration`. The regular Gem
 - Tencent Hy-MT3 has a 4,096-token input/output limit. Long chapters are internally divided into smaller sequential requests; no chunk controls are added to the UI.
 
 ## Tencent API setup
-1. For the local-server version, copy your existing app `.env` into this separate app folder so the current database and Gemini settings remain available; add `TENCENT_TOKENHUB_API_KEY`.
+1. For the local-server version, copy your existing app `.env` into this separate app folder so the current database and Gemini settings remain available; add `TENCENT_TOKENHUB_API_KEY` and set `PORT=3001` so it does not collide with the regular local server.
 2. If you want a separate database instead, use the sample `.env.example` and set `SQLITE_DATABASE_PATH` to a new file.
 3. Keep the Singapore/global endpoint unless your TokenHub account was activated in another region.
 4. Restart the app after editing `.env`.
@@ -22,4 +22,4 @@ The Electron build uses a separate settings folder and port 43128, but points to
 npm install
 npm run dev
 ```
-Open http://localhost:3000.
+Open http://localhost:3001.
