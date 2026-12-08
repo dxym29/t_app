@@ -2,10 +2,7 @@ import { app, BrowserWindow, dialog, shell } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import dotenv from 'dotenv';
-import { DatabaseSync } from 'node:sqlite';
-import { createClient } from '@supabase/supabase-js';
 import { createSqliteStore } from './sqlite-store.mjs';
-import { migrateSupabaseSnapshot } from './sqlite-migration.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const PORT = 43128;
@@ -74,28 +71,12 @@ if (!app.requestSingleInstanceLock()) {
       dotenv.config({ path: envPath });
       await writeStartupLog('Environment file loaded.');
 
-      const databasePath = path.join(app.getPath('appData'), 'Webnovel Translator', 'webnovel-translator.sqlite');
-      let migrationComplete = false;
-      try {
-        const checkDb = new DatabaseSync(databasePath);
-        try {
-          migrationComplete = Boolean(checkDb.prepare('SELECT migration_key FROM app_migrations WHERE migration_key = ?').get('supabase-snapshot-v1'));
-        } catch {}
-        checkDb.close();
-      } catch {}
-
-      if (!migrationComplete && process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
-        await writeStartupLog('Starting initial Supabase to SQLite migration.');
-        const remote = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
-        const migrated = await migrateSupabaseSnapshot({ supabase: remote, databasePath });
-        await writeStartupLog('Supabase to SQLite migration verified: ' + JSON.stringify(migrated.counts));
-      } else if (!migrationComplete) {
-        const local = createSqliteStore(databasePath);
-        local.close();
-        await writeStartupLog('Initialized an empty SQLite database; no Supabase credentials configured.');
-      } else {
-        await writeStartupLog('Existing SQLite migration marker found.');
-      }
+      // Keep NSFW app data entirely separate from the regular Webnovel Translator.
+      // This is a fresh database; do not import or migrate the regular app's data.
+      const databasePath = path.join(app.getPath('userData'), 'webnovel-translator-nsfw.sqlite');
+      const local = createSqliteStore(databasePath);
+      local.close();
+      await writeStartupLog('Initialized or opened isolated NSFW SQLite database: ' + databasePath);
 
       process.env.DATABASE_MODE = 'sqlite';
       process.env.SQLITE_DATABASE_PATH = databasePath;
