@@ -18,12 +18,12 @@
       throw error;
     }
   }
-  async function translateUntilNonEmpty(label,e){
-    const p1=await api('/api/translate',{method:'POST',body:JSON.stringify({novelId:currentNovel.id,episodeId:e.id,source:e.source,deferSave:true})});
+  async function translateUntilNonEmpty(label,e,provider='gemini'){
+    const p1=await api('/api/translate',{method:'POST',body:JSON.stringify({novelId:currentNovel.id,episodeId:e.id,source:e.source,deferSave:true,provider})});
     if(!String(p1?.translation||'').trim())throw new Error('Phase 1 returned empty output; stopping this chapter rather than repeating the full-chapter request.');
     return p1;
   }
-  async function runBatch(allUntranslated=false){
+  async function runBatch(allUntranslated=false,provider='gemini'){
     if(!currentNovel)return alert('Select a novel first.');
     const list=await api(`/api/episodes/${currentNovel.id}/list`);
     const sorted=[...list].sort((a,b)=>Number(a.number)-Number(b.number));
@@ -55,8 +55,8 @@
     const missingText=skippedMissing.length?'\n\nMissing chapter records: '+skippedMissing.join(', ')+'.':'';
     const modeText=allUntranslated?'ALL-UNTRANSLATED mode: every chapter in this novel without a saved translation will be processed.':(onlyUntranslated?'UNTRANSLATED-ONLY mode: chapters already translated will be left untouched.':'Current mode: run every existing chapter in the selected range.');
     const noRawText=skippedNoRaw.length?'\nChapters without Raw source skipped: '+skippedNoRaw.join(', ')+'.':'';
-    if(!confirm('Run '+chapters.length+' '+(onlyUntranslated?'untranslated ':'')+'chapters: #'+chapters[0].number+'–#'+chapters[chapters.length-1].number+(allUntranslated?' (entire novel)':'')+'?\n'+modeText+missingText+noRawText+'\n\n1. Source-language-preserving cleanup (remove website noise only)\n2. Auto Glossary extraction + database add (names/entities only)\n3. English-to-Myanmar translation\n4. Myanmar-to-Myanmar polish / run one strong full-chapter corrective pass if validation finds issues\n\nGlossary limits: max 90 through chapter 100; 75 additional through chapter 200; 210 total per novel. Existing/duplicate terms are skipped. dao → တာအို and cultivation → ကျင့်ကြံခြင်း are fixed global terms. Phase 1 and Phase 2 process the complete chapter in one request (no chunking). Every AI task tries 3.1 Flash Lite → 3.5 Flash Lite → 3.1 Flash Lite → 3.5 Flash Lite. If all four attempts fail, skip that chapter and continue. Phase 2 performs only one corrective pass when validation finds issues. Empty source is skipped automatically.'))return;
-    const btn=$('batchBtn');const allBtn=$('batchAllUntranslatedBtn');btn.disabled=true;if(allBtn)allBtn.disabled=true;await requestNotifications();$('batchStatus').textContent=`Starting batch • ${chapters.length} chapters${skippedMissing.length?` • ${skippedMissing.length} missing skipped`:''}`;
+    const providerNotice=provider==='tencent-hymt3'?'Phase 1 translation: Tencent Hy-MT3 API (internally segmented for its context limit). Glossary, cleanup, style analysis and Phase 2 remain on Gemini.':'Phase 1 translation: Gemini. Glossary, cleanup, style analysis and Phase 2 remain on Gemini.';\n    if(!confirm('Run '+chapters.length+' '+(onlyUntranslated?'untranslated ':'')+'chapters: #'+chapters[0].number+'–#'+chapters[chapters.length-1].number+(allUntranslated?' (entire novel)':'')+'?\n'+modeText+missingText+noRawText+'\n\n1. Source-language-preserving cleanup (remove website noise only)\n2. Auto Glossary extraction + database add (names/entities only)\n3. English-to-Myanmar translation\n4. Myanmar-to-Myanmar polish / run one strong full-chapter corrective pass if validation finds issues\n\nGlossary limits: max 90 through chapter 100; 75 additional through chapter 200; 210 total per novel. Existing/duplicate terms are skipped. dao → တာအို and cultivation → ကျင့်ကြံခြင်း are fixed global terms. Phase 1 and Phase 2 process the complete chapter in one request (no chunking). Every AI task tries 3.1 Flash Lite → 3.5 Flash Lite → 3.1 Flash Lite → 3.5 Flash Lite. If all four attempts fail, skip that chapter and continue. Phase 2 performs only one corrective pass when validation finds issues. Empty source is skipped automatically.'))return;
+    const btn=$(provider==='tencent-hymt3'?'batchNsfwBtn':'batchBtn');const allBtn=$('batchAllUntranslatedBtn');const allNsfwBtn=$('batchAllNsfwBtn');btn.disabled=true;if(allBtn)allBtn.disabled=true;if(allNsfwBtn)allNsfwBtn.disabled=true;await requestNotifications();$('batchStatus').textContent=`Starting batch • ${chapters.length} chapters${skippedMissing.length?` • ${skippedMissing.length} missing skipped`:''}`;
     let autoStyleNotice='';
     try{
       $('batchStatus').textContent='Analyzing novel genre and translation style with AI...';
@@ -97,11 +97,11 @@
         $('batchStatus').textContent=label+' • Glossary +'+Number(glossaryResult.added||0)+' ('+Number(glossaryResult.total||0)+'/'+Number(glossaryResult.limit||70)+')';
         $('batchStatus').textContent=`${label} • Phase 1 Translate (complete chapter)...`;
         let p1;
-        try{p1=await translateUntilNonEmpty(label,e)}catch(translateError){
+        try{p1=await translateUntilNonEmpty(label,e,provider)}catch(translateError){
           const translateMessage=String(translateError?.message||translateError);
           if(translateMessage.startsWith('SKIP_CHAPTER:')||translateError?.code==='CONTENT_BLOCKED'||translateError?.code==='QUOTA_EXHAUSTED'){
             skipped++;skippedReasons.push('#'+e.number+': '+translateMessage.replace(/^SKIP_CHAPTER:\\s*/,''));
-            const reason=translateError?.code==='QUOTA_EXHAUSTED'?'all translation APIs are out of quota':'Gemini content filter or chapter block';
+            const reason=translateError?.code==='QUOTA_EXHAUSTED'?'all translation APIs are out of quota':(provider==='tencent-hymt3'?'Tencent Hy-MT3 rejected or blocked this chapter':'Gemini content filter or chapter block');
             $('batchStatus').textContent=label+' • skipped — '+reason;
             setStatus(label+' skipped — '+reason+'. Continuing to next chapter...',false);
             continue;
@@ -148,8 +148,8 @@
       }
       await loadEpisodeSummary().catch(()=>{});
       const summary=`Batch complete • ${completed}/${chapters.length} saved${skipped?` • ${skipped} skipped`:''}${polishSkipped?` • ${polishSkipped} Pass 2 skipped`:''}`;$('batchStatus').textContent=summary;const detail=[...skippedReasons.slice(0,10),...polishErrors.slice(0,5)];setStatus(detail.length?`${summary}\n${detail.join(' | ')}`:summary,true);saveNotice(summary);notify('Batch completed ✓',`${summary}.`,'batch-complete');
-    }catch(e){$('batchStatus').textContent=`Batch stopped • ${completed}/${chapters.length} saved • ${skipped} skipped`;setStatus(e.message||'Batch stopped.',false)}finally{btn.disabled=false;if(allBtn)allBtn.disabled=false}
+    }catch(e){$('batchStatus').textContent=`Batch stopped • ${completed}/${chapters.length} saved • ${skipped} skipped`;setStatus(e.message||'Batch stopped.',false)}finally{btn.disabled=false;if(allBtn)allBtn.disabled=false;if(allNsfwBtn)allNsfwBtn.disabled=false}
   }
   $('batchBtn').onclick=()=>runBatch(false).catch(e=>{$('batchStatus').textContent='Batch stopped.';setStatus(e.message||'Batch stopped.',false);$('batchBtn').disabled=false});
-  if($('batchAllUntranslatedBtn'))$('batchAllUntranslatedBtn').onclick=()=>runBatch(true).catch(e=>{$('batchStatus').textContent='Batch stopped.';setStatus(e.message||'Batch stopped.',false);$('batchBtn').disabled=false;$('batchAllUntranslatedBtn').disabled=false});
+  if($('batchAllUntranslatedBtn'))$('batchAllUntranslatedBtn').onclick=()=>runBatch(true,'gemini').catch(e=>{$('batchStatus').textContent='Batch stopped.';setStatus(e.message||'Batch stopped.',false);$('batchBtn').disabled=false;$('batchAllUntranslatedBtn').disabled=false});\n  if($('batchNsfwBtn'))$('batchNsfwBtn').onclick=()=>runBatch(false,'tencent-hymt3').catch(e=>{$('batchStatus').textContent='NSFW batch stopped.';setStatus(e.message||'Batch stopped.',false);$('batchNsfwBtn').disabled=false});\n  if($('batchAllNsfwBtn'))$('batchAllNsfwBtn').onclick=()=>runBatch(true,'tencent-hymt3').catch(e=>{$('batchStatus').textContent='NSFW batch stopped.';setStatus(e.message||'Batch stopped.',false);$('batchAllNsfwBtn').disabled=false});
 })();
