@@ -82,7 +82,7 @@ async function runTwoModelTask(primaryAi,prompt,tag){
  failure.code='QUOTA_EXHAUSTED';failure.cause=lastError;throw failure;
 }
 async function runPolishTask(prompt,tag){return runTwoModelTask(primaryAiPolish,prompt,tag)}
-const TENCENT_BASE_URL=String(process.env.TENCENT_TOKENHUB_BASE_URL||'https://tokenhub-intl.tencentmaas.com/v1').replace(/\\/+$/,'');
+const TENCENT_BASE_URL=String(process.env.TENCENT_TOKENHUB_BASE_URL||'https://tokenhub-intl.tencentmaas.com/v1').replace(/\/+$/,'');
 const TENCENT_MODEL=String(process.env.TENCENT_HYMT3_MODEL||'hy-mt3-pro').trim();
 function splitHyMt3Source(input,maxChars){
  const chars=Array.from(String(input||'')),chunks=[];
@@ -90,7 +90,7 @@ function splitHyMt3Source(input,maxChars){
   if(chars.length<=maxChars){chunks.push(chars.join(''));break;}
   let cut=maxChars;
   for(let i=maxChars-1;i>=Math.floor(maxChars*.55);i--){
-   if(/[\\s。！？.!?；;，,、]/u.test(chars[i])){cut=i+1;break;}
+   if(/[\s。！？.!?；;，,、]/u.test(chars[i])){cut=i+1;break;}
   }
   if(cut<1)cut=maxChars;
   chunks.push(chars.slice(0,cut).join(''));
@@ -101,8 +101,7 @@ function splitHyMt3Source(input,maxChars){
 async function requestTencentHyMt3(chunk,previousContext=''){
  const apiKey=String(process.env.TENCENT_TOKENHUB_API_KEY||process.env.TENCENT_API_KEY||'').trim();
  if(!apiKey)throw new Error('Tencent Hy-MT3 API key is missing. Add TENCENT_TOKENHUB_API_KEY to the .env file and restart the app.');
- const sourceLanguage=sourceLanguageName(chunk);
- const nameLockInstruction=/\\[\\[NAMELOCK_\\d{3}\\]\\]/.test(chunk)
+ const nameLockInstruction=/\[\[NAMELOCK_\d{3}\]\]/.test(chunk)
   ? 'Copy every [[NAMELOCK_###]] token exactly, without translating, changing, adding, or removing it.':'';
  const prompt=[
   'Translate the source text into natural Myanmar (Burmese).',
@@ -110,11 +109,11 @@ async function requestTencentHyMt3(chunk,previousContext=''){
   'Preserve the complete meaning, all details, paragraph breaks, dialogue, punctuation, and line order. Do not summarize, omit, explain, or add anything.',
   'Use natural Myanmar literary wording suitable for a web novel. Keep the output in Myanmar script except protected NameLock tokens.',
   nameLockInstruction,
-  previousContext?'Previous translated context for terminology and continuity only (do not repeat it):\\n'+previousContext:'',
+  previousContext?'Previous translated context for terminology and continuity only (do not repeat it):\n'+previousContext:'',
   'Return only the Myanmar translation.',
   'SOURCE TEXT:',
   chunk
- ].filter(Boolean).join('\\n\\n');
+ ].filter(Boolean).join('\n\n');
  let lastError;
  for(let attempt=1;attempt<=3;attempt++){
   try{
@@ -149,10 +148,11 @@ async function requestTencentHyMt3(chunk,previousContext=''){
 }
 async function runTencentHyMt3Task(source){
  const input=String(source||'');
- const cjk=(input.match(/[\\u3400-\\u4dbf\\u4e00-\\u9fff]/g)||[]).length;
+ const cjk=(input.match(/[\u3400-\u4dbf\u4e00-\u9fff]/g)||[]).length;
  const latin=(input.match(/[A-Za-z]/g)||[]).length;
  const maxChars=cjk>Math.max(8,latin*.25)?850:1800;
- let chunks=splitHyMt3Source(input,maxChars),outputs=[],previousContext='';
+ const chunks=splitHyMt3Source(input,maxChars),outputs=[];
+ let previousContext='';
  for(let i=0;i<chunks.length;i++){
   console.log('Tencent Hy-MT3 Phase 1 segment '+(i+1)+'/'+chunks.length);
   let result;
@@ -173,8 +173,6 @@ async function runTencentHyMt3Task(source){
  if(!text.trim())throw new Error('Tencent Hy-MT3 returned an empty chapter translation.');
  return {text,model:TENCENT_MODEL,segments:chunks.length};
 }
-
-
 function buildNameLocks(g){const locks=[];let n=1;for(const [type,arr] of Object.entries(g||{}))for(const x of arr||[]){const original=String(x.original||'').trim(),translation=String(x.translation||'').trim();if(!original||!translation)continue;locks.push({type,original,translation,token:`[[NAMELOCK_${String(n++).padStart(3,'0')}]]`})}locks.sort((a,b)=>b.original.length-a.original.length);return locks}
 function filterGlossaryToSource(g,source){const text=String(source||'').toLocaleLowerCase();const out={};for(const [type,arr] of Object.entries(g||{}))out[type]=(arr||[]).filter(x=>{const original=String(x.original||'').trim();return original&&text.includes(original.toLocaleLowerCase())});return out}
 function lockText(text,locks){let out=String(text||'');for(const x of locks)out=out.split(x.original).join(x.token);return out}
