@@ -12,3 +12,6 @@
 @media(max-width:1000px){
   #extractedGlossary,#glossary,#outputStatusTable{max-height:240px}
 }
+
+.nsfwBtn{background:#7b2cbf!important;color:#fff!important;border-color:#7b2cbf!important}
+.nsfwBtn:hover{filter:brightness(1.08)}
