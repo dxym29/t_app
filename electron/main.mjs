@@ -8,8 +8,8 @@ import { createSqliteStore } from './sqlite-store.mjs';
 import { migrateSupabaseSnapshot } from './sqlite-migration.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const PORT = 43127;
-app.setPath('userData', path.join(app.getPath('appData'), 'Webnovel Translator'));
+const PORT = 43128;
+app.setPath('userData', path.join(app.getPath('appData'), 'Webnovel Translator NSFW'));
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 let mainWindow;
 let shubaVerifyWindow = null;
@@ -46,10 +46,10 @@ if (!app.requestSingleInstanceLock()) {
         webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
       });
       await mainWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(`
-        <!doctype html><html><head><meta charset="utf-8"><title>Webnovel Translator</title>
+        <!doctype html><html><head><meta charset="utf-8"><title>Webnovel Translator NSFW</title>
         <style>body{margin:0;background:#111318;color:#f2f2f2;font:16pxSegoe UI,Arial;display:grid;place-items:center;height:100vh}
         main{text-align:center}h2{font-weight:600;letter-spacing:.3px}p{color:#aeb4c0}.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#d5b56b;margin:0 4px;animation:p 1s infinite alternate}@keyframes p{to{opacity:.25}}</style></head>
-        <body><main><h2>Webnovel Translator</h2><p>App စတင်နေပါတယ်။ ခဏစောင့်ပေးပါ။</p><span class="dot"></span><span class="dot"></span><span class="dot"></span></main></body></html>`));
+        <body><main><h2>Webnovel Translator NSFW</h2><p>App စတင်နေပါတယ်။ ခဏစောင့်ပေးပါ။</p><span class="dot"></span><span class="dot"></span><span class="dot"></span></main></body></html>`));
       await writeStartupLog('Startup window displayed.');
 
       process.chdir(app.getAppPath());
@@ -65,7 +65,7 @@ if (!app.requestSingleInstanceLock()) {
       dotenv.config({ path: envPath });
       await writeStartupLog('Environment file loaded.');
 
-      const databasePath = path.join(app.getPath('userData'), 'webnovel-translator.sqlite');
+      const databasePath = path.join(app.getPath('appData'), 'Webnovel Translator', 'webnovel-translator.sqlite');
       let migrationComplete = false;
       try {
         const checkDb = new DatabaseSync(databasePath);
@@ -197,7 +197,7 @@ if (!app.requestSingleInstanceLock()) {
       await writeStartupLog('STARTUP FAILED: ' + detail);
       await dialog.showMessageBox(mainWindow || undefined, {
         type: 'error',
-        title: 'Webnovel Translator',
+        title: 'Webnovel Translator NSFW',
         message: 'App စတင်မရပါ။',
         detail: detail + '\n\nအသေးစိတ်ကို startup.log ဖိုင်တွင်လည်း သိမ်းထားပါတယ်။'
       });
