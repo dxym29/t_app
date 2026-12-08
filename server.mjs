@@ -45,137 +45,54 @@ async function generateModel(ai,prompt,model,jsonMode=false){
  const promptFeedback=response.promptFeedback?.blockReason||null;
  console.log('MODEL RESPONSE: '+model+' ('+(Date.now()-started)+'ms; outputChars='+text.length+'; finishReason='+(finishReasons.join(',')||'no-candidates')+(promptFeedback?'; blockReason='+promptFeedback:'')+')');
  if(!text.trim())throw new Error('Empty model output from '+model+'; finishReason='+(finishReasons.join(',')||'no-candidates')+(promptFeedback?'; blockReason='+promptFeedback:''));
- if(finishReasons.some(x=>['MAX_TOKENS','SAFETY','RECITATION'].includes(String(x).toUpperCase())))throw new Error('Incomplete or blocked model output from '+model+'; finishReason='+finishReasons.join(','));
+ if(finishReasons.some(x=>['MAX_TOKENS','SAFETY','RECITATION'].includes(String(x).toUpperCase()))){const error=new Error('Incomplete or blocked model output from '+model+'; finishReason='+finishReasons.join(','));if(finishReasons.some(x=>['SAFETY','PROHIBITED_CONTENT'].includes(String(x).toUpperCase()))||String(promptFeedback||'').toUpperCase().includes('SAFETY'))error.code='PROHIBITED_CONTENT';throw error;}
  return {text,model,finishReasons,promptFeedback};
+}
+function isProhibitedContent(error){
+ const code=String(error?.code||error?.status||'').toUpperCase();
+ const message=String(error?.message||error||'').toUpperCase();
+ return code==='PROHIBITED_CONTENT'||/PROHIBITED[_ ]CONTENT|SAFETY[_ ]BLOCK|BLOCK_REASON[^\\n]*SAFETY|FINISHREASON=SAFETY|FINISH REASON[^\\n]*SAFETY/.test(message);
+}
+const LOCAL_AI_BASE_URL=String(process.env.LOCAL_AI_BASE_URL||'http://127.0.0.1:11434').replace(/\\/+$/,'');
+const LOCAL_HYMT3_MODEL=String(process.env.HYMT3_LOCAL_MODEL||'hy-mt3-7b').trim();
+async function runLocalHyMt3Task(prompt,tag,jsonMode=false){
+ let response;
+ try{
+  response=await fetch(LOCAL_AI_BASE_URL+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:LOCAL_HYMT3_MODEL,messages:[{role:'user',content:String(prompt)}],stream:false,...(jsonMode?{format:'json'}:{}),options:{temperature:jsonMode?0.1:0.2,num_ctx:8192}}),signal:AbortSignal.timeout(Number(process.env.LOCAL_AI_TIMEOUT_MS)||600000)});
+ }catch(error){throw new Error('Gemini returned PROHIBITED_CONTENT, but local HY-MT3 is not reachable at '+LOCAL_AI_BASE_URL+'. Start Ollama and load model "'+LOCAL_HYMT3_MODEL+'". Original local error: '+String(error?.message||error));}
+ const data=await response.json().catch(()=>({}));
+ if(!response.ok)throw new Error('Local HY-MT3 fallback failed (HTTP '+response.status+'): '+String(data?.error||data?.message||'Ollama request failed'));
+ const text=String(data?.message?.content||'').trim();
+ if(!text)throw new Error('Local HY-MT3 fallback returned empty output for '+tag+'. Check that model "'+LOCAL_HYMT3_MODEL+'" is installed in Ollama.');
+ console.log(tag+': Gemini PROHIBITED_CONTENT; completed with local model '+LOCAL_HYMT3_MODEL+'.');
+ return {text,model:LOCAL_HYMT3_MODEL,provider:'local-hymt3',fallback:true,finishReasons:[]};
 }
 async function runTwoModelTask(primaryAi,prompt,tag){
  const jsonMode=tag==='GLOSSARY'||tag==='GLOSSARY_AUTO';
  const clients=[{ai:primaryAi,label:'primary'},...backupAiClients.map((ai,index)=>({ai,label:'backup-'+(index+1)}))];
  let lastError;
  for(let keyIndex=0;keyIndex<clients.length;keyIndex++){
-  const client=clients[keyIndex];
-  const sequence=[MODELS[0],MODELS[1],MODELS[0],MODELS[1]];
+  const client=clients[keyIndex],sequence=[MODELS[0],MODELS[1],MODELS[0],MODELS[1]];
   let quotaHit=false;
   for(let attempt=0;attempt<sequence.length;attempt++){
    const model=sequence[attempt];
-   try{
-    const result=await generateModel(client.ai,prompt,model,jsonMode);
-    return {...result,apiKeyPool:client.label};
-   }catch(error){
+   try{return {...await generateModel(client.ai,prompt,model,jsonMode),apiKeyPool:client.label};}
+   catch(error){
     lastError=error;
+    if(isProhibitedContent(error)){console.warn(tag+': Gemini PROHIBITED_CONTENT; switching only this task to local HY-MT3.');return await runLocalHyMt3Task(prompt,tag,jsonMode);}
     const quota=isQuotaExceeded(error);
     console.warn(tag+': '+client.label+' '+model+' failed ('+(attempt+1)+'/4; quota='+quota+'): '+String(error?.message||error));
     if(quota){quotaHit=true;break;}
     if(attempt<sequence.length-1)await sleep(3000);
    }
   }
-  if(!quotaHit){
-   const failure=new Error(tag+': '+client.label+' failed all four model attempts without a quota response. '+String(lastError?.message||'Unknown model error.'));
-   failure.cause=lastError;throw failure;
-  }
-  if(keyIndex<clients.length-1){
-   console.warn(tag+': quota exceeded for '+client.label+'; switching automatically to '+clients[keyIndex+1].label+'.');
-   await sleep(3000);
-  }
+  if(!quotaHit){const failure=new Error(tag+': '+client.label+' failed all four model attempts without a quota response. '+String(lastError?.message||'Unknown model error.'));failure.cause=lastError;throw failure;}
+  if(keyIndex<clients.length-1){console.warn(tag+': quota exceeded for '+client.label+'; switching automatically to '+clients[keyIndex+1].label+'.');await sleep(3000);}
  }
  const failure=new Error(tag+': quota exceeded on primary and all '+backupAiClients.length+' configured backup API keys. '+String(lastError?.message||'No API key has remaining quota.'));
  failure.code='QUOTA_EXHAUSTED';failure.cause=lastError;throw failure;
 }
 async function runPolishTask(prompt,tag){return runTwoModelTask(primaryAiPolish,prompt,tag)}
-const TENCENT_BASE_URL=String(process.env.TENCENT_TOKENHUB_BASE_URL||'https://tokenhub-intl.tencentmaas.com/v1').replace(/\/+$/,'');
-const TENCENT_MODEL=String(process.env.TENCENT_HYMT3_MODEL||'hy-mt3-pro').trim();
-function splitHyMt3Source(input,maxChars){
- const chars=Array.from(String(input||'')),chunks=[];
- while(chars.length){
-  if(chars.length<=maxChars){chunks.push(chars.join(''));break;}
-  let cut=maxChars;
-  for(let i=maxChars-1;i>=Math.floor(maxChars*.55);i--){
-   if(/[\s。！？.!?；;，,、]/u.test(chars[i])){cut=i+1;break;}
-  }
-  if(cut<1)cut=maxChars;
-  const prefix=chars.slice(0,cut).join('');
-  const tokenStart=prefix.lastIndexOf('[[NAMELOCK_');
-  if(tokenStart>=0&&!prefix.slice(tokenStart).includes(']]')&&tokenStart>0)cut=tokenStart;
-  chunks.push(chars.slice(0,cut).join(''));
-  chars.splice(0,cut);
- }
- return chunks.filter(x=>x.length);
-}
-async function requestTencentHyMt3(chunk,previousContext=''){
- const apiKey=String(process.env.TENCENT_TOKENHUB_API_KEY||process.env.TENCENT_API_KEY||'').trim();
- if(!apiKey)throw new Error('Tencent Hy-MT3 API key is missing. Add TENCENT_TOKENHUB_API_KEY to the .env file and restart the app.');
- const nameLockInstruction=/\[\[NAMELOCK_\d{3}\]\]/.test(chunk)
-  ? 'Copy every [[NAMELOCK_###]] token exactly, without translating, changing, adding, or removing it.':'';
- const prompt=[
-  'Translate the source text into natural Myanmar (Burmese).',
-  'Detect the source language automatically and translate directly into Myanmar.',
-  'Preserve the complete meaning, all details, paragraph breaks, dialogue, punctuation, and line order. Do not summarize, omit, explain, or add anything.',
-  'Use natural Myanmar literary wording suitable for a web novel. Keep the output in Myanmar script except protected NameLock tokens.',
-  nameLockInstruction,
-  previousContext?'Previous translated context for terminology and continuity only (do not repeat it):\n'+previousContext:'',
-  'Return only the Myanmar translation.',
-  'SOURCE TEXT:',
-  chunk
- ].filter(Boolean).join('\n\n');
- let lastError;
- for(let attempt=1;attempt<=3;attempt++){
-  try{
-   const response=await fetch(TENCENT_BASE_URL+'/chat/completions',{
-    method:'POST',
-    headers:{'Authorization':'Bearer '+apiKey,'Content-Type':'application/json'},
-    body:JSON.stringify({model:TENCENT_MODEL,messages:[{role:'user',content:prompt}],temperature:0.2,max_tokens:4096,stream:false}),
-    signal:AbortSignal.timeout(120000)
-   });
-   const data=await response.json().catch(()=>({}));
-   if(!response.ok){
-    const detail=data?.error?.message||data?.message||('HTTP '+response.status);
-    const error=new Error('Tencent Hy-MT3 API '+response.status+': '+String(detail).slice(0,700));
-    error.status=response.status;
-    if(response.status===401||response.status===403||response.status===402||response.status===400)throw error;
-    lastError=error;
-   }else{
-    const content=data?.choices?.[0]?.message?.content;
-    const output=Array.isArray(content)?content.map(x=>x?.text||'').join(''):String(content||'');
-    if(!output.trim())throw new Error('Tencent Hy-MT3 returned an empty translation.');
-    const finishReason=String(data?.choices?.[0]?.finish_reason||'');
-    if(finishReason==='length')throw new Error('Tencent Hy-MT3 output reached the 4,096-token limit. The source segment will be split smaller and retried.');
-    return {text:output.trim(),model:data?.model||TENCENT_MODEL,usage:data?.usage||null};
-   }
-  }catch(error){
-   lastError=error;
-   if(error?.status===400||error?.status===401||error?.status===402||error?.status===403)throw error;
-   if(attempt<3)await sleep(attempt*1500);
-  }
- }
- throw lastError||new Error('Tencent Hy-MT3 request failed.');
-}
-async function runTencentHyMt3Task(source){
- const input=String(source||'');
- const cjk=(input.match(/[\u3400-\u4dbf\u4e00-\u9fff]/g)||[]).length;
- const latin=(input.match(/[A-Za-z]/g)||[]).length;
- const maxChars=cjk>Math.max(8,latin*.25)?850:1800;
- const chunks=splitHyMt3Source(input,maxChars),outputs=[];
- let previousContext='';
- for(let i=0;i<chunks.length;i++){
-  console.log('Tencent Hy-MT3 Phase 1 segment '+(i+1)+'/'+chunks.length);
-  let result;
-  try{result=await requestTencentHyMt3(chunks[i],previousContext)}
-  catch(error){
-   if(String(error?.message||'').includes('split smaller')){
-    const smaller=splitHyMt3Source(chunks[i],Math.max(250,Math.floor(maxChars*.55)));
-    const nested=[];
-    for(const part of smaller){const r=await requestTencentHyMt3(part,previousContext);nested.push(r.text);previousContext=r.text.slice(-220)}
-    outputs.push(nested.join(''));continue;
-   }
-   throw error;
-  }
-  outputs.push(result.text);
-  previousContext=result.text.slice(-220);
- }
- const text=outputs.join('');
- if(!text.trim())throw new Error('Tencent Hy-MT3 returned an empty chapter translation.');
- return {text,model:TENCENT_MODEL,segments:chunks.length};
-}
 function buildNameLocks(g){const locks=[];let n=1;for(const [type,arr] of Object.entries(g||{}))for(const x of arr||[]){const original=String(x.original||'').trim(),translation=String(x.translation||'').trim();if(!original||!translation)continue;locks.push({type,original,translation,token:`[[NAMELOCK_${String(n++).padStart(3,'0')}]]`})}locks.sort((a,b)=>b.original.length-a.original.length);return locks}
 function filterGlossaryToSource(g,source){const text=String(source||'').toLocaleLowerCase();const out={};for(const [type,arr] of Object.entries(g||{}))out[type]=(arr||[]).filter(x=>{const original=String(x.original||'').trim();return original&&text.includes(original.toLocaleLowerCase())});return out}
 function lockText(text,locks){let out=String(text||'');for(const x of locks)out=out.split(x.original).join(x.token);return out}
@@ -457,14 +374,12 @@ app.post('/api/clean-chapter',async(req,res)=>{try{const {source}=req.body;if(!S
 app.post('/api/translate',async(req,res)=>{try{
  const {novelId,episodeId,source,deferSave=false,provider='gemini'}=req.body;
  if(!novelId||!String(source||'').trim())return res.status(400).json({error:'Novel and source are required'});
- if(!['gemini','tencent-hymt3'].includes(provider))return res.status(400).json({error:'Unsupported Phase 1 translation provider.'});
+ if(provider!=='gemini')return res.status(400).json({error:'Unsupported Phase 1 translation provider.'});
  const novel=await q(supabase.from('novels').select('*').eq('id',novelId).single());
  const allGlossary=await getGlossary(novelId),glossary=filterGlossaryToSource(allGlossary,source),locks=buildNameLocks(glossary);
  const lockedSource=lockText(source,locks),expected=new Map();
  for(const item of locks)expected.set(item.token,countToken(lockedSource,item.token));
- const runPhase1=async(text,activeLocks)=>provider==='tencent-hymt3'
-  ? await runTencentHyMt3Task(text)
-  : await runTwoModelTask(primaryAiTranslate,masterPrompt({style:novel.style,glossary,locks:activeLocks,source:text,previousTail:'',sourceContext:''}),'TRANSLATE');
+ const runPhase1=async(text,activeLocks)=>runTwoModelTask(primaryAiTranslate,masterPrompt({style:novel.style,glossary,locks:activeLocks,source:text,previousTail:'',sourceContext:''}),'TRANSLATE');
  let result=await runPhase1(lockedSource,locks);
  let output=String(result.text||'').trim(),nameLockFallback=false;
  if(!validateLockedOutput(output,locks,expected)){
@@ -475,7 +390,7 @@ app.post('/api/translate',async(req,res)=>{try{
  }else output=restoreNameLocks(output,locks);
  if(!output)throw new Error('Phase 1 returned an empty full-chapter translation.');
  if(episodeId&&!deferSave)await q(supabase.from('episodes').update({source,translation:output,model:result.model,status:'translated',updated_at:new Date().toISOString()}).eq('id',episodeId).eq('novel_id',novelId));
- res.json({translation:output,model:result.model,provider,sourceChars:countChars(source),pass1Chars:countChars(output),nameLockNeutralFallback:nameLockFallback});
+ res.json({translation:output,model:result.model,provider,fallback:!!result.fallback,sourceChars:countChars(source),pass1Chars:countChars(output),nameLockNeutralFallback:nameLockFallback});
 }catch(e){fail(res,e)}});
 function parseGlossaryJson(text){const raw=String(text||'').trim().replace(/^\uFEFF/,'').replace(/^\`\`\`(?:json)?\s*/i,'').replace(/\s*\`\`\`$/,'').trim();try{return JSON.parse(raw)}catch(firstError){const start=raw.indexOf('{');if(start<0)throw firstError;let depth=0,inString=false,escaped=false;for(let i=start;i<raw.length;i++){const ch=raw[i];if(inString){if(escaped)escaped=false;else if(ch==='\\')escaped=true;else if(ch==='"')inString=false;continue}if(ch==='"'){inString=true;continue}if(ch==='{')depth++;else if(ch==='}'&&--depth===0){const candidate=raw.slice(start,i+1);try{return JSON.parse(candidate)}catch{return JSON.parse(candidate.replace(/,\s*([}\]])/g,'$1'))}}}throw firstError}}
 app.post('/api/extract-glossary',async(req,res)=>{try{const {source}=req.body;if(!source?.trim())return res.status(400).json({error:'Source is required'});const r=await runTwoModelTask(primaryAiGlossary,glossaryPrompt(source),'GLOSSARY');let data;try{data=parseGlossaryJson(r.text)}catch{throw new Error('Glossary AI returned invalid JSON. Please try again.')}if(!validateGlossaryObject(data))throw new Error('Glossary AI returned an invalid format.');data=filterExtractedGlossaryToSource(data,source);res.json({glossary:data,model:r.model,sourceChars:countChars(source)})}catch(e){fail(res,e)}});

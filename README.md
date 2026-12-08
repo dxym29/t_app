@@ -1,51 +1,50 @@
-# Webnovel Translator — NSFW Tencent Variant
+# Webnovel Translator — NSFW Gemini + Local Fallback
 
-This is a separate app variant based on `desktop-exe-migration`. The regular app and its production branch are not modified.
+Gemini remains the primary provider and the original application workflow is preserved. The only routing addition is a local HY-MT3 fallback for individual Gemini tasks explicitly blocked with `PROHIBITED_CONTENT`.
 
-## Separate data and simultaneous use
-- Regular app: keeps its existing SQLite database.
-- NSFW local-server app: `./data/nsfw-webnovel-translator.sqlite`.
-- NSFW Windows desktop app: `%APPDATA%\\Webnovel Translator NSFW\\webnovel-translator-nsfw.sqlite`.
-- The NSFW app does not copy, migrate, or read the regular app's novels, chapters, or glossary.
-- Local server port: `3001`; desktop app port: `43128`.
-- The two apps can run at the same time without sharing a database.
+## Per-task routing
 
-## AI provider routing
-- Normal Translate / Run Batch: Phase 1 uses Gemini.
-- NSFW Translate / NSFW Batch: Phase 1 uses Tencent TokenHub `hy-mt3-pro`.
-- Cleanup, auto-style, Glossary, and Phase 2 polish continue to use Gemini.
-- NameLock and existing validation/save behavior remain enabled.
-- Tencent long chapters are split internally into sequential requests.
+- Gemini first: source cleaning, glossary extraction, automatic glossary, novel style analysis, Phase 1 translation, Phase 2 polish and corrective polish requests.
+- If one Gemini API task returns `PROHIBITED_CONTENT`, only that task is retried using local HY-MT3 7B through Ollama.
+- The next task returns to Gemini. Successful stages are not repeated.
+- Quota, rate-limit, network, timeout, invalid output and other errors do not trigger local fallback; their original retry, backup-key, save and batch-skip behavior is retained.
+- Existing prompts, phase order, NameLock, glossary logic, database, UI flow, and Excel import/export remain unchanged.
+- Tencent TokenHub cloud API integration and settings have been removed.
 
-## Configure the local-server app
-1. Copy the regular app's `.env` into this separate NSFW app folder. This preserves the Gemini API keys without exposing them in the frontend.
-2. Change `SQLITE_DATABASE_PATH=./data/nsfw-webnovel-translator.sqlite`. This is important: do not leave the original app's database path here.
-3. Set `PORT=3001` and `HOST=127.0.0.1`.
-4. Add your Tencent TokenHub key to `TENCENT_TOKENHUB_API_KEY`.
-5. Keep the Tencent endpoint and model values shown in the sample unless your Tencent account specifies a different endpoint/model.
-6. Start the local server:
+## Local HY-MT3 setup
 
-```bash
-npm install
-npm run dev
+The fallback expects Ollama at `http://127.0.0.1:11434` and a compatible HY-MT3 7B model registered under the tag `hy-mt3-7b`. The EXE does not include or automatically download model weights. Import a compatible GGUF model locally (use the actual downloaded GGUF path):
+
+```text
+FROM C:\\Models\\hy-mt3-7b-q4_k_m.gguf
 ```
 
-Open `http://localhost:3001`.
+Save the above as `Modelfile`, then run:
 
-## Configure the Windows desktop app
-The EXE uses a separate settings file at `%APPDATA%\\Webnovel Translator NSFW\\.env`. On first launch it copies the existing regular app's Gemini settings if available, then adds blank Tencent settings. Add the Tencent key to this NSFW settings file. The EXE chooses its own isolated SQLite path automatically; no database path edit is needed.
+```powershell
+ollama create hy-mt3-7b -f .\\Modelfile
+ollama list
+```
 
-## Environment file reference
-- `DATABASE_MODE`: keep `sqlite` for local SQLite storage.
-- `SQLITE_DATABASE_PATH`: database file for the local-server version only. Use the NSFW filename above.
-- `PORT`: local-server HTTP port. Use `3001` so the regular app can keep its own port.
-- `HOST`: bind to `127.0.0.1` for local-only access.
-- `GEMINI_API_KEY`: primary Gemini key used by the normal Phase 1 translation and other Gemini tasks.
-- `GEMINI_API_KEY_2` / `GEMINI_GLOSSARY_API_KEY`: glossary role credentials/fallback.
-- `GEMINI_API_KEY_3` / `GEMINI_POLISH_API_KEY`: polish role credentials/fallback.
-- `GEMINI_BACKUP_API_KEY_1..3`: optional Gemini backup keys for quota fallback.
-- `TENCENT_TOKENHUB_API_KEY`: your Tencent TokenHub API key. Required only when pressing the NSFW Tencent button.
-- `TENCENT_TOKENHUB_BASE_URL`: TokenHub OpenAI-compatible API endpoint.
-- `TENCENT_HYMT3_MODEL`: TokenHub model identifier; default `hy-mt3-pro`.
+Keep Ollama running while using the app. Confirm the exact tag shown by `ollama list` matches `HYMT3_LOCAL_MODEL`.
 
-Never share or commit the real `.env` file. Do not paste API keys into chat or screenshots.
+## Desktop .env
+
+The EXE uses `%APPDATA%\\Webnovel Translator NSFW\\.env`. On first launch it copies the existing regular app's Gemini settings if available, then adds local fallback settings. Set:
+
+```env
+LOCAL_AI_BASE_URL=http://127.0.0.1:11434
+HYMT3_LOCAL_MODEL=hy-mt3-7b
+LOCAL_AI_TIMEOUT_MS=600000
+```
+
+The desktop app manages its own isolated SQLite database automatically.
+
+## Build
+
+```powershell
+npm install
+npm run desktop:dist
+```
+
+The Windows installer is produced by the branch's GitHub Actions workflow.

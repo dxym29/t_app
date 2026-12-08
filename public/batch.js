@@ -55,7 +55,7 @@
     const missingText=skippedMissing.length?'\n\nMissing chapter records: '+skippedMissing.join(', ')+'.':'';
     const modeText=allUntranslated?'ALL-UNTRANSLATED mode: every chapter in this novel without a saved translation will be processed.':(onlyUntranslated?'UNTRANSLATED-ONLY mode: chapters already translated will be left untouched.':'Current mode: run every existing chapter in the selected range.');
     const noRawText=skippedNoRaw.length?'\nChapters without Raw source skipped: '+skippedNoRaw.join(', ')+'.':'';
-    const providerNotice=provider==='tencent-hymt3'?'Phase 1 translation: Tencent Hy-MT3 API (internally segmented for its context limit). Glossary, cleanup, style analysis and Phase 2 remain on Gemini.':'Phase 1 translation: Gemini. Glossary, cleanup, style analysis and Phase 2 remain on Gemini.';
+    const providerNotice='Gemini remains primary for source cleanup, glossary, style analysis, Phase 1, Phase 2 and AI tasks. Only the individual task blocked with PROHIBITED_CONTENT switches to local HY-MT3 7B. Quota, network, timeout and other errors keep the original handling.';
     if(!confirm('Run '+chapters.length+' '+(onlyUntranslated?'untranslated ':'')+'chapters: #'+chapters[0].number+'–#'+chapters[chapters.length-1].number+(allUntranslated?' (entire novel)':'')+'?\n'+modeText+missingText+noRawText+'\n\n'+providerNotice+'\n\n1. Source-language-preserving cleanup (remove website noise only)\n2. Auto Glossary extraction + database add (names/entities only)\n3. English-to-Myanmar translation\n4. Myanmar-to-Myanmar polish / run one strong full-chapter corrective pass if validation finds issues\n\nGlossary limits: max 90 through chapter 100; 75 additional through chapter 200; 210 total per novel. Existing/duplicate terms are skipped. dao → တာအို and cultivation → ကျင့်ကြံခြင်း are fixed global terms. Gemini Phase 1 and Phase 2 process the complete chapter in one request. Tencent Hy-MT3 uses internal sequential segments because of its 4,096-token request limit. Every AI task tries 3.1 Flash Lite → 3.5 Flash Lite → 3.1 Flash Lite → 3.5 Flash Lite. If all four attempts fail, skip that chapter and continue. Phase 2 performs only one corrective pass when validation finds issues. Empty source is skipped automatically.'))return;
     const runButtons=['batchBtn','batchAllUntranslatedBtn','batchNsfwBtn','batchAllNsfwBtn'].map($).filter(Boolean);runButtons.forEach(button=>button.disabled=true);await requestNotifications();$('batchStatus').textContent=`Starting batch • ${chapters.length} chapters${skippedMissing.length?` • ${skippedMissing.length} missing skipped`:''}`;
     let autoStyleNotice='';
@@ -102,7 +102,7 @@
           const translateMessage=String(translateError?.message||translateError);
           if(translateMessage.startsWith('SKIP_CHAPTER:')||translateError?.code==='CONTENT_BLOCKED'||translateError?.code==='QUOTA_EXHAUSTED'){
             skipped++;skippedReasons.push('#'+e.number+': '+translateMessage.replace(/^SKIP_CHAPTER:\\s*/,''));
-            const reason=translateError?.code==='QUOTA_EXHAUSTED'?'all translation APIs are out of quota':(provider==='tencent-hymt3'?'Tencent Hy-MT3 rejected or blocked this chapter':'Gemini content filter or chapter block');
+            const reason=translateError?.code==='QUOTA_EXHAUSTED'?'all translation APIs are out of quota':'Gemini content filter / local fallback failed';
             $('batchStatus').textContent=label+' • skipped — '+reason;
             setStatus(label+' skipped — '+reason+'. Continuing to next chapter...',false);
             continue;
@@ -153,6 +153,6 @@
   }
   $('batchBtn').onclick=()=>runBatch(false).catch(e=>{$('batchStatus').textContent='Batch stopped.';setStatus(e.message||'Batch stopped.',false);$('batchBtn').disabled=false});
   if($('batchAllUntranslatedBtn'))$('batchAllUntranslatedBtn').onclick=()=>runBatch(true,'gemini').catch(e=>{$('batchStatus').textContent='Batch stopped.';setStatus(e.message||'Batch stopped.',false);$('batchBtn').disabled=false;$('batchAllUntranslatedBtn').disabled=false});
-  if($('batchNsfwBtn'))$('batchNsfwBtn').onclick=()=>runBatch(false,'tencent-hymt3').catch(e=>{$('batchStatus').textContent='NSFW batch stopped.';setStatus(e.message||'Batch stopped.',false);$('batchNsfwBtn').disabled=false});
-  if($('batchAllNsfwBtn'))$('batchAllNsfwBtn').onclick=()=>runBatch(true,'tencent-hymt3').catch(e=>{$('batchStatus').textContent='NSFW batch stopped.';setStatus(e.message||'Batch stopped.',false);$('batchAllNsfwBtn').disabled=false});
+  if($('batchNsfwBtn'))$('batchNsfwBtn').onclick=()=>runBatch(false,'gemini').catch(e=>{$('batchStatus').textContent='NSFW batch stopped.';setStatus(e.message||'Batch stopped.',false);$('batchNsfwBtn').disabled=false});
+  if($('batchAllNsfwBtn'))$('batchAllNsfwBtn').onclick=()=>runBatch(true,'gemini').catch(e=>{$('batchStatus').textContent='NSFW batch stopped.';setStatus(e.message||'Batch stopped.',false);$('batchAllNsfwBtn').disabled=false});
 })();
