@@ -390,7 +390,7 @@ async function addAutoGlossaryForChapter(novelId,chapterNo,source){
  const seenOriginal=new Set(existing.map(x=>normalizeGlossaryKey(x.original)).filter(Boolean));
  const seenTranslation=new Set(existing.map(x=>normalizeGlossaryKey(x.translation)).filter(Boolean));
  const limit=glossaryLimitForChapter(chapterNo);let added=0;
- const fixed=[{type:'other',original:'dao',translation:'တာအို',note:'Global fixed glossary term'},{type:'other',original:'cultivation',translation:'ကျင့်ကြံခြင်း',note:'Global fixed glossary term'}];
+ const fixed=[{type:'other',original:'dao',translation:'တာအို',note:'Global fixed glossary term'},{type:'other',original:'cultivation',translation:'ကျင့်ကြံခြင်း',note:'Global fixed glossary term'}].filter(item=>String(source||'').toLowerCase().includes(item.original.toLowerCase()));
  for(const item of fixed){
   const key=normalizeGlossaryKey(item.original),translationKey=normalizeGlossaryKey(item.translation);
   const old=existing.find(x=>normalizeGlossaryKey(x.original)===key);
