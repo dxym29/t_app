@@ -6,8 +6,20 @@ const STRONG_PATTERNS = [
 ];
 
 const SUPPORTING_PATTERNS = [
-  { pattern: /\b(?:nude|naked|erotic|aroused|undress(?:ing)?|moan(?:ed|ing)?|breasts?)\b/iu, weight: 1.5 },
-  { pattern: /(?:裸体|裸體|裸露|呻吟|挑逗|乳房|胸部)/u, weight: 1.5 }
+  { pattern: /\bnude\b/iu, weight: 1.5 },
+  { pattern: /\bnaked\b/iu, weight: 1.5 },
+  { pattern: /\berotic\b/iu, weight: 1.5 },
+  { pattern: /\baroused\b/iu, weight: 1.5 },
+  { pattern: /\bundress(?:ing)?\b/iu, weight: 1.5 },
+  { pattern: /\bmoan(?:ed|ing)?\b/iu, weight: 1.5 },
+  { pattern: /\bbreasts?\b/iu, weight: 1.5 },
+  { pattern: /裸体/u, weight: 1.5 },
+  { pattern: /裸體/u, weight: 1.5 },
+  { pattern: /裸露/u, weight: 1.5 },
+  { pattern: /呻吟/u, weight: 1.5 },
+  { pattern: /挑逗/u, weight: 1.5 },
+  { pattern: /乳房/u, weight: 1.5 },
+  { pattern: /胸部/u, weight: 1.5 }
 ];
 
 export function scoreParagraph(text) {
