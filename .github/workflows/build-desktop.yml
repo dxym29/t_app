@@ -25,9 +25,9 @@ jobs:
       - name: Install dependencies
         run: npm install
       - name: Check JavaScript syntax
-        run: node --check electron/main.mjs && node --check electron/sqlite-store.mjs && node --check electron/sqlite-migration.mjs && node --check server.mjs && node --check public/app.js && node --check public/batch.js && node --check fetcher.mjs && node --check boot.mjs && node --check boot.optimized.mjs && node --check gemini-safety.mjs
+        run: node --check electron/main.mjs && node --check electron/sqlite-store.mjs && node --check electron/sqlite-migration.mjs && node --check server.mjs && node --check nsfw-scanner.mjs && node --check public/app.js && node --check public/batch.js && node --check fetcher.mjs && node --check boot.mjs && node --check boot.optimized.mjs && node --check gemini-safety.mjs
       - name: Test SQLite database adapter
-        run: node --test electron/sqlite-store.test.mjs
+        run: node --test electron/sqlite-store.test.mjs tests/nsfw-scanner.test.mjs
       - name: Build Windows installer
         run: npm run desktop:dist
       - name: Upload installer

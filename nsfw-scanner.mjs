@@ -1,12 +1,12 @@
 const STRONG_PATTERNS = [
-  { pattern: /\\b(?:sexual intercourse|explicit sexual|oral sex|anal sex|sexual penetration)\\b/iu, weight: 5 },
-  { pattern: /\\b(?:masturbat\\w*|orgasm\\w*|intercourse|genitals?|pornograph\\w*|ejaculat\\w*|penetrat\\w*)\\b/iu, weight: 4 },
-  { pattern: /\\b(?:sexually explicit|sexual act|sexual activity|having sex)\\b/iu, weight: 4 },
+  { pattern: /\b(?:sexual intercourse|explicit sexual|oral sex|anal sex|sexual penetration)\b/iu, weight: 5 },
+  { pattern: /\b(?:masturbat\w*|orgasm\w*|intercourse|genitals?|pornograph\w*|ejaculat\w*|penetrat\w*)\b/iu, weight: 4 },
+  { pattern: /\b(?:sexually explicit|sexual act|sexual activity|having sex)\b/iu, weight: 4 },
   { pattern: /(?:性交|做爱|做愛|性爱|性愛|自慰|高潮|阴茎|陰莖|阴道|陰道|生殖器|性器官)/u, weight: 4 }
 ];
 
 const SUPPORTING_PATTERNS = [
-  { pattern: /\\b(?:nude|naked|erotic|aroused|undress(?:ing)?|moan(?:ed|ing)?|breasts?)\\b/iu, weight: 1.5 },
+  { pattern: /\b(?:nude|naked|erotic|aroused|undress(?:ing)?|moan(?:ed|ing)?|breasts?)\b/iu, weight: 1.5 },
   { pattern: /(?:裸体|裸體|裸露|呻吟|挑逗|乳房|胸部)/u, weight: 1.5 }
 ];
 
@@ -32,7 +32,7 @@ export function scoreParagraph(text) {
 
 export function scanNsfwParagraphs(source) {
   const raw = String(source ?? '');
-  const split = raw.split(/(\\r?\\n[ \\t]*\\r?\\n+)/);
+  const split = raw.split(/(\r?\n[ \t]*\r?\n+)/);
   let id = 0;
   const parts = split.map((text, index) => {
     if (index % 2 === 1) return { type: 'separator', text };
