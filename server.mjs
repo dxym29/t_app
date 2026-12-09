@@ -433,8 +433,10 @@ async function translateChapterWithParagraphRouting(source,novel,glossary,locks)
  }
  const markerLocks=createParagraphMarkerLocks(risky,locks);
  const safeGlossaryLocks=locks.filter(item=>scan.paragraphs.some(paragraph=>!paragraph.risk&&paragraph.text.includes(item.original)));
+ const markerById=new Map(markerLocks.map(item=>[item.paragraphId,item]));
+ const maskedSource=scan.parts.map(part=>part.type==='paragraph'&&markerById.has(part.id)?markerById.get(part.id).token:part.text).join('');
  const combinedLocks=[...safeGlossaryLocks,...markerLocks].sort((a,b)=>b.original.length-a.original.length);
- const lockedGeminiSource=lockText(source,combinedLocks);
+ const lockedGeminiSource=lockText(maskedSource,safeGlossaryLocks);
  const expected=expectedNameLockCounts(lockedGeminiSource,combinedLocks);
  let result,activeGeminiLocks=combinedLocks,nameLockFallback=false,geminiOutput='';
  try{
@@ -451,7 +453,7 @@ async function translateChapterWithParagraphRouting(source,novel,glossary,locks)
  }
  if(!validateLockedOutput(geminiOutput,safeGlossaryLocks,expected)){
   console.warn('PHASE 1: NameLock validation failed; retrying the safe chapter once without glossary NameLock while keeping paragraph IDs protected.');
-  const markerOnlySource=lockText(source,markerLocks);
+  const markerOnlySource=maskedSource;
   const markerOnlyExpected=expectedNameLockCounts(markerOnlySource,markerLocks);
   try{
    result=await runTwoModelTask(primaryAiTranslate,masterPrompt({style:novel.style,glossary,locks:markerLocks,source:markerOnlySource,previousTail:'',sourceContext:''}),'TRANSLATE_NO_NAMELOCK',{fallbackOnProhibited:false});
