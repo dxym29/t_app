@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import express from 'express';
 import crypto from 'crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import ExcelJS from 'exceljs';
 import { GoogleGenAI } from '@google/genai';
 import { createClient } from '@supabase/supabase-js';
@@ -59,16 +61,54 @@ function isProhibitedContent(error){
 }
 const LOCAL_AI_BASE_URL=String(process.env.LOCAL_AI_BASE_URL||'http://127.0.0.1:11434').replace(/\/+$/,'');
 const LOCAL_HYMT3_MODEL=String(process.env.HYMT3_LOCAL_MODEL||'hy-mt3-7b').trim();
+async function writeLocalAiDiagnostic(message){
+ try{
+  const dbPath=String(process.env.SQLITE_DATABASE_PATH||'').trim();
+  const logPath=dbPath?path.join(path.dirname(dbPath),'local-ai.log'):path.join(process.cwd(),'local-ai.log');
+  await fs.appendFile(logPath,'['+new Date().toISOString()+'] '+message+'\\n','utf8');
+ }catch(logError){console.error('Could not write local-ai.log:',String(logError?.message||logError));}
+}
+function describeLocalAiError(error){
+ const parts=[];
+ for(let current=error,depth=0;current&&depth<4;current=current.cause,depth++){
+  const item={name:current.name||'Error',message:String(current.message||current)};
+  for(const key of ['code','errno','syscall','address','port'])if(current[key]!==undefined)item[key]=current[key];
+  parts.push(item);
+ }
+ return parts;
+}
 async function runLocalHyMt3Task(prompt,tag,jsonMode=false){
+ const started=Date.now(),url=LOCAL_AI_BASE_URL+'/api/chat';
+ await writeLocalAiDiagnostic('REQUEST START tag='+tag+' model='+LOCAL_HYMT3_MODEL+' url='+url+' jsonMode='+Boolean(jsonMode));
  let response;
  try{
-  response=await fetch(LOCAL_AI_BASE_URL+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:LOCAL_HYMT3_MODEL,messages:[{role:'user',content:String(prompt)}],stream:false,...(jsonMode?{format:'json'}:{}),options:{temperature:jsonMode?0.1:0.2,num_ctx:8192}}),signal:AbortSignal.timeout(Number(process.env.LOCAL_AI_TIMEOUT_MS)||600000)});
- }catch(error){throw new Error('Local HY-MT3 is not reachable at '+LOCAL_AI_BASE_URL+'. Start Ollama and load model "'+LOCAL_HYMT3_MODEL+'". Original local error: '+String(error?.message||error));}
- const data=await response.json().catch(()=>({}));
- if(!response.ok)throw new Error('Local HY-MT3 fallback failed (HTTP '+response.status+'): '+String(data?.error||data?.message||'Ollama request failed'));
- const text=String(data?.message?.content||'').trim();
- if(!text)throw new Error('Local HY-MT3 fallback returned empty output for '+tag+'. Check that model "'+LOCAL_HYMT3_MODEL+'" is installed in Ollama.');
- console.log(tag+': completed with local model '+LOCAL_HYMT3_MODEL+'.');
+  response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:LOCAL_HYMT3_MODEL,messages:[{role:'user',content:String(prompt)}],stream:false,...(jsonMode?{format:'json'}:{}),options:{temperature:jsonMode?0.1:0.2,num_ctx:8192}}),signal:AbortSignal.timeout(Number(process.env.LOCAL_AI_TIMEOUT_MS)||600000)});
+ }catch(error){
+  const elapsed=Date.now()-started,details=describeLocalAiError(error);
+  const diagnostic=JSON.stringify(details);
+  console.error('Local HY-MT3 request failed:',diagnostic);
+  await writeLocalAiDiagnostic('REQUEST FAILED tag='+tag+' elapsedMs='+elapsed+' error='+diagnostic);
+  throw new Error('Local HY-MT3 connection failed at '+url+' after '+elapsed+' ms. Details: '+details.map(x=>[x.name,x.code,x.syscall,x.address,x.port,x.message].filter(Boolean).join(' ')).join(' -> '));
+ }
+ let data={},responseText='';
+ try{responseText=await response.text();data=responseText?JSON.parse(responseText):{};}
+ catch(error){
+  const elapsed=Date.now()-started;
+  await writeLocalAiDiagnostic('RESPONSE PARSE FAILED tag='+tag+' status='+response.status+' elapsedMs='+elapsed+' error='+String(error?.message||error)+' bodyPreview='+responseText.slice(0,1000));
+  throw new Error('Local HY-MT3 returned an unreadable response (HTTP '+response.status+'). Check local-ai.log.');
+ }
+ if(!response.ok){
+  const elapsed=Date.now()-started,serverError=String(data?.error||data?.message||responseText||'Ollama request failed');
+  await writeLocalAiDiagnostic('HTTP FAILED tag='+tag+' status='+response.status+' elapsedMs='+elapsed+' error='+serverError.slice(0,1500));
+  throw new Error('Local HY-MT3 fallback failed (HTTP '+response.status+'): '+serverError);
+ }
+ const text=String(data?.message?.content||'').trim(),elapsed=Date.now()-started;
+ if(!text){
+  await writeLocalAiDiagnostic('EMPTY OUTPUT tag='+tag+' status='+response.status+' elapsedMs='+elapsed+' responseKeys='+Object.keys(data||{}).join(','));
+  throw new Error('Local HY-MT3 fallback returned empty output for '+tag+'. Check local-ai.log and confirm model "'+LOCAL_HYMT3_MODEL+'" is installed.');
+ }
+ await writeLocalAiDiagnostic('REQUEST OK tag='+tag+' elapsedMs='+elapsed+' outputChars='+text.length+' model='+LOCAL_HYMT3_MODEL);
+ console.log(tag+': completed with local model '+LOCAL_HYMT3_MODEL+' in '+elapsed+' ms.');
  return {text,model:LOCAL_HYMT3_MODEL,provider:'local-hymt3',fallback:true,finishReasons:[]};
 }
 async function runTwoModelTask(primaryAi,prompt,tag,options={}){
