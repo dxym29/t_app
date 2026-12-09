@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import http from 'node:http';
 import crypto from 'crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -77,90 +78,78 @@ function describeLocalAiError(error){
  }
  return parts;
 }
+const LOCAL_AI_TIMEOUT_MS=Math.max(Number(process.env.LOCAL_AI_TIMEOUT_MS)||0,86400000);
+async function requestLocalOllama(url,body){
+ const controller=AbortSignal.timeout(LOCAL_AI_TIMEOUT_MS);
+ const parsed=new URL(url);
+ return await new Promise((resolve,reject)=>{
+  const request=http.request(parsed,{method:'POST',headers:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)},signal:controller},resolve);
+  request.setTimeout(LOCAL_AI_TIMEOUT_MS,()=>request.destroy(new Error('Local HY-MT3 socket inactivity timeout after '+LOCAL_AI_TIMEOUT_MS+' ms')));
+  request.once('error',reject);
+  request.end(body);
+ });
+}
 async function runLocalHyMt3Task(prompt,tag,jsonMode=false){
  const started=Date.now(),url=LOCAL_AI_BASE_URL+'/api/chat';
- await writeLocalAiDiagnostic('REQUEST START tag='+tag+' model='+LOCAL_HYMT3_MODEL+' url='+url+' jsonMode='+Boolean(jsonMode));
+ await writeLocalAiDiagnostic('REQUEST START tag='+tag+' model='+LOCAL_HYMT3_MODEL+' url='+url+' jsonMode='+Boolean(jsonMode)+' timeoutMs='+LOCAL_AI_TIMEOUT_MS);
  let response;
  try{
-  response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:LOCAL_HYMT3_MODEL,messages:[{role:'user',content:String(prompt)}],stream:true,...(jsonMode?{format:'json'}:{}),keep_alive:"30m",options:{temperature:jsonMode?0.1:0.2,num_ctx:8192,num_thread:4}}),signal:AbortSignal.timeout(Number(process.env.LOCAL_AI_TIMEOUT_MS)||600000)});
+  const body=JSON.stringify({model:LOCAL_HYMT3_MODEL,messages:[{role:'user',content:String(prompt)}],stream:true,...(jsonMode?{format:'json'}:{}),keep_alive:"30m",options:{temperature:jsonMode?0.1:0.2,num_ctx:8192,num_thread:4}});
+  response=await requestLocalOllama(url,body);
  }catch(error){
-  const elapsed=Date.now()-started,details=describeLocalAiError(error);
-  const diagnostic=JSON.stringify(details);
+  const elapsed=Date.now()-started,details=describeLocalAiError(error),diagnostic=JSON.stringify(details);
   console.error('Local HY-MT3 request failed:',diagnostic);
   await writeLocalAiDiagnostic('REQUEST FAILED tag='+tag+' elapsedMs='+elapsed+' error='+diagnostic);
   throw new Error('Local HY-MT3 connection failed at '+url+' after '+elapsed+' ms. Details: '+details.map(x=>[x.name,x.code,x.syscall,x.address,x.port,x.message].filter(Boolean).join(' ')).join(' -> '));
  }
- const headersAt=Date.now();
- await writeLocalAiDiagnostic('RESPONSE HEADERS tag='+tag+' status='+response.status+' elapsedMs='+(headersAt-started));
- if(!response.ok){
+ const headersAt=Date.now(),status=Number(response.statusCode||0);
+ await writeLocalAiDiagnostic('RESPONSE HEADERS tag='+tag+' status='+status+' elapsedMs='+(headersAt-started));
+ if(status<200||status>=300){
   let body='';
-  try{body=await response.text()}catch(error){body='Could not read error body: '+String(error?.message||error)}
-  const elapsed=Date.now()-started,serverError=body.slice(0,1500)||('HTTP '+response.status);
-  await writeLocalAiDiagnostic('HTTP FAILED tag='+tag+' status='+response.status+' elapsedMs='+elapsed+' error='+serverError);
-  throw new Error('Local HY-MT3 fallback failed (HTTP '+response.status+'): '+serverError);
+  try{for await(const chunk of response)body+=chunk.toString('utf8')}catch(error){body+=' '+String(error?.message||error)}
+  const elapsed=Date.now()-started,serverError=body.slice(0,1500)||('HTTP '+status);
+  await writeLocalAiDiagnostic('HTTP FAILED tag='+tag+' status='+status+' elapsedMs='+elapsed+' error='+serverError);
+  throw new Error('Local HY-MT3 fallback failed (HTTP '+status+'): '+serverError);
  }
- if(!response.body||typeof response.body.getReader!=='function'){
-  await writeLocalAiDiagnostic('STREAM UNAVAILABLE tag='+tag+' status='+response.status);
-  throw new Error('Local HY-MT3 returned a response without a readable stream.');
- }
- const reader=response.body.getReader(),decoder=new TextDecoder();
  let buffer='',content='',firstChunkAt=null,donePayload=null,streamError=null;
  try{
-  while(true){
-   const {value,done}=await reader.read();
-   if(done)break;
+  for await(const chunk of response){
    if(firstChunkAt===null){
     firstChunkAt=Date.now();
     await writeLocalAiDiagnostic('FIRST STREAM CHUNK tag='+tag+' elapsedMs='+(firstChunkAt-started));
    }
-   buffer+=decoder.decode(value,{stream:true});
-   const lines=buffer.split(/\r?\n/);
-   buffer=lines.pop()||'';
+   buffer+=chunk.toString('utf8');
+   const lines=buffer.split(/\r?\n/);buffer=lines.pop()||'';
    for(const line of lines){
     if(!line.trim())continue;
     let item;
-    try{item=JSON.parse(line)}catch(error){
-     streamError=new Error('Malformed Ollama stream JSON: '+String(error?.message||error)+'; line='+line.slice(0,500));
-     break;
-    }
+    try{item=JSON.parse(line)}catch(error){streamError=new Error('Malformed Ollama stream JSON: '+String(error?.message||error)+'; line='+line.slice(0,500));break;}
     if(item.error){streamError=new Error(String(item.error));break;}
     if(typeof item.message?.content==='string')content+=item.message.content;
     if(item.done===true){donePayload=item;break;}
    }
    if(streamError||donePayload)break;
   }
-  if(!streamError&&!donePayload){
-   buffer+=decoder.decode();
-   if(buffer.trim()){
-    try{
-     const item=JSON.parse(buffer);
-     if(item.error)streamError=new Error(String(item.error));
-     else{
-      if(typeof item.message?.content==='string')content+=item.message.content;
-      if(item.done===true)donePayload=item;
-     }
-    }catch(error){streamError=new Error('Malformed final Ollama stream JSON: '+String(error?.message||error));}
-   }
+  if(!streamError&&!donePayload&&buffer.trim()){
+   try{
+    const item=JSON.parse(buffer);
+    if(item.error)streamError=new Error(String(item.error));
+    else{if(typeof item.message?.content==='string')content+=item.message.content;if(item.done===true)donePayload=item;}
+   }catch(error){streamError=new Error('Malformed final Ollama stream JSON: '+String(error?.message||error));}
   }
  }catch(error){streamError=error;}
- finally{
-  if(streamError||!donePayload){
-   try{await reader.cancel()}catch{}
-  }
- }
- const elapsed=Date.now()-started;
  if(streamError){
   const details=describeLocalAiError(streamError);
-  await writeLocalAiDiagnostic('STREAM FAILED tag='+tag+' elapsedMs='+elapsed+' receivedChars='+content.length+' error='+JSON.stringify(details));
+  await writeLocalAiDiagnostic('STREAM FAILED tag='+tag+' elapsedMs='+(Date.now()-started)+' receivedChars='+content.length+' error='+JSON.stringify(details));
   throw new Error('Local HY-MT3 stream failed for '+tag+': '+String(streamError?.message||streamError));
  }
  if(!donePayload){
-  await writeLocalAiDiagnostic('STREAM INCOMPLETE tag='+tag+' elapsedMs='+elapsed+' receivedChars='+content.length+' reason=connection-closed-before-done');
+  await writeLocalAiDiagnostic('STREAM INCOMPLETE tag='+tag+' elapsedMs='+(Date.now()-started)+' receivedChars='+content.length+' reason=connection-closed-before-done');
   throw new Error('Local HY-MT3 stream ended before Ollama reported completion for '+tag+'. Partial output was discarded.');
  }
- const text=content.trim();
+ const text=content.trim(),elapsed=Date.now()-started;
  if(!text){
-  await writeLocalAiDiagnostic('EMPTY OUTPUT tag='+tag+' status='+response.status+' elapsedMs='+elapsed+' responseDone=true');
+  await writeLocalAiDiagnostic('EMPTY OUTPUT tag='+tag+' status='+status+' elapsedMs='+elapsed+' responseDone=true');
   throw new Error('Local HY-MT3 fallback returned empty output for '+tag+'. Check local-ai.log and confirm model "'+LOCAL_HYMT3_MODEL+'" is installed.');
  }
  await writeLocalAiDiagnostic('REQUEST OK tag='+tag+' elapsedMs='+elapsed+' firstChunkMs='+(firstChunkAt===null?'none':firstChunkAt-started)+' outputChars='+text.length+' model='+LOCAL_HYMT3_MODEL+' done=true');
@@ -168,7 +157,7 @@ async function runLocalHyMt3Task(prompt,tag,jsonMode=false){
  return {text,model:LOCAL_HYMT3_MODEL,provider:'local-hymt3',fallback:true,finishReasons:[]};
 }
 async function runTwoModelTask(primaryAi,prompt,tag,options={}){
- const jsonMode=tag==='GLOSSARY'||tag==='GLOSSARY_AUTO';
+ const jsonMode=options.jsonMode??(tag==='GLOSSARY'||tag==='GLOSSARY_AUTO');
  const fallbackOnProhibited=options.fallbackOnProhibited!==false;
  const clients=[{ai:primaryAi,label:'primary'},...backupAiClients.map((ai,index)=>({ai,label:'backup-'+(index+1)}))];
  let lastError;
@@ -507,89 +496,104 @@ async function runWholeChapterLocal(source,novel,glossary,locks){
  if(!output)throw new Error('Local HY-MT3 returned an empty full-chapter translation.');
  return {translation:output,model:LOCAL_HYMT3_MODEL,fallback:true,provider:'local-hymt3',nameLockFallback,fullChapterFallback:true};
 }
-async function translateChapterWithParagraphRouting(source,novel,glossary,locks){
- const scan=scanNsfwParagraphs(source);
- const risky=scan.paragraphs.filter(paragraph=>paragraph.risk);
- if(risky.length)console.log('NSFW scanner: '+risky.length+'/'+scan.paragraphs.length+' paragraphs flagged; IDs='+risky.map(p=>p.id).join(','));
- if(risky.length&&risky.length===scan.paragraphs.length){console.warn('PHASE 1: Every paragraph was flagged; translating the full chapter locally.');return {...await runWholeChapterLocal(source,novel,glossary,locks),scan:{paragraphCount:scan.paragraphs.length,localParagraphIds:risky.map(p=>p.id),reason:'all-paragraphs-flagged'}};}
- if(!risky.length){
-  try{
-   const lockedSource=lockText(source,locks),expected=expectedNameLockCounts(lockedSource,locks);
-   let result=await runTwoModelTask(primaryAiTranslate,masterPrompt({style:novel.style,glossary,locks,source:lockedSource,previousTail:'',sourceContext:''}),'TRANSLATE',{fallbackOnProhibited:false});
-   let output=String(result.text||'').trim(),nameLockFallback=false;
-   if(!validateLockedOutput(output,locks,expected)){
-    console.warn('PHASE 1: NameLock validation failed on the complete chapter; retrying once without NameLock.');
-    result=await runTwoModelTask(primaryAiTranslate,masterPrompt({style:novel.style,glossary,locks:[],source,previousTail:'',sourceContext:''}),'TRANSLATE_NO_NAMELOCK',{fallbackOnProhibited:false});
-    output=String(result.text||'').trim();nameLockFallback=true;
-   }else output=restoreNameLocks(output,locks);
-   if(!output)throw new Error('Phase 1 returned an empty full-chapter translation.');
-   return {translation:output,model:result.model,fallback:false,nameLockFallback,scan:{paragraphCount:scan.paragraphs.length,localParagraphIds:[]}};
-  }catch(error){
-   if(!isProhibitedContent(error))throw error;
-   console.warn('PHASE 1: Gemini blocked the chapter although the scanner found no high-risk paragraph; using local HY-MT3 for the full chapter.');
-   return {...await runWholeChapterLocal(source,novel,glossary,locks),scan:{paragraphCount:scan.paragraphs.length,localParagraphIds:[],reason:'gemini-prohibited'}};
-  }
+function parseParagraphBatch(text,expectedCount){
+ let raw=String(text||'').trim().replace(/^\uFEFF/,'').replace(/^\`\`\`(?:json)?\s*/i,'').replace(/\s*\`\`\`$/,'').trim();
+ let parsed;
+ try{parsed=JSON.parse(raw)}catch(firstError){
+  const start=raw.indexOf('['),end=raw.lastIndexOf(']');
+  if(start<0||end<=start)throw new Error('Gemini paragraph batch did not return a JSON array.');
+  parsed=JSON.parse(raw.slice(start,end+1));
  }
- const markerLocks=createParagraphMarkerLocks(risky,locks);
- const safeGlossaryLocks=locks.filter(item=>scan.paragraphs.some(paragraph=>!paragraph.risk&&paragraph.text.includes(item.original)));
- const markerById=new Map(markerLocks.map(item=>[item.paragraphId,item]));
- const maskedSource=scan.parts.map(part=>part.type==='paragraph'&&markerById.has(part.id)?markerById.get(part.id).token:part.text).join('');
- const combinedLocks=[...safeGlossaryLocks,...markerLocks].sort((a,b)=>b.original.length-a.original.length);
- const lockedGeminiSource=lockText(maskedSource,safeGlossaryLocks);
- const expected=expectedNameLockCounts(lockedGeminiSource,combinedLocks);
- let result,activeGeminiLocks=combinedLocks,nameLockFallback=false,geminiOutput='';
+ if(!Array.isArray(parsed)||parsed.length!==expectedCount||parsed.some(x=>typeof x!=='string'||!x.trim()))throw new Error('Gemini paragraph batch returned an invalid paragraph count or empty paragraph.');
+ return parsed.map(x=>x.trim());
+}
+function paragraphBatchPrompt(items,novel,glossary,locks){
+ const lockedTexts=items.map(item=>lockText(item.text,paragraphNameLocks(item.text,locks)));
+ const source=JSON.stringify(lockedTexts);
+ const prompt=masterPrompt({style:novel.style,glossary,locks,source,previousTail:'',sourceContext:''});
+ return prompt+'\n\nBATCH TRANSLATION CONTRACT (OVERRIDES THE SINGLE-BLOCK OUTPUT FORMAT ABOVE):\n- SOURCE is a JSON array containing exactly '+items.length+' independent source paragraphs.\n- Translate each array element into one Myanmar paragraph in the same order.\n- Do not merge, split, omit, summarize, or add paragraphs.\n- Preserve any protected NameLock tokens exactly.\n- Return ONLY a valid JSON array of '+items.length+' strings. Each string must contain only that paragraph translation. No markdown fences or explanation.';
+}
+async function translateOneGeminiParagraph(item,novel,glossary,locks){
+ const paraLocks=paragraphNameLocks(item.text,locks),locked=lockText(item.text,paraLocks);
+ const prompt=masterPrompt({style:novel.style,glossary,locks:paraLocks,source:locked,previousTail:'',sourceContext:''})+'\n\nOUTPUT CONTRACT: Return ONLY a valid JSON array containing exactly one string: the complete Myanmar translation of SOURCE. No markdown fences or explanation.';
+ let result;
  try{
-  result=await runTwoModelTask(primaryAiTranslate,masterPrompt({style:novel.style,glossary,locks:combinedLocks,source:lockedGeminiSource,previousTail:'',sourceContext:''}),'TRANSLATE',{fallbackOnProhibited:false});
-  geminiOutput=String(result.text||'').trim();
- }catch(error){
-  if(!isProhibitedContent(error))throw error;
-  console.warn('PHASE 1: Gemini still returned PROHIBITED_CONTENT after paragraph masking; switching the entire chapter to local HY-MT3.');
-  return {...await runWholeChapterLocal(source,novel,glossary,locks),scan:{paragraphCount:scan.paragraphs.length,localParagraphIds:risky.map(p=>p.id),reason:'gemini-prohibited-after-mask'}};
+  result=await runTwoModelTask(primaryAiTranslate,prompt,'TRANSLATE_PARAGRAPH_SINGLE',{fallbackOnProhibited:false,jsonMode:true});
+ }catch(error){if(isProhibitedContent(error))return {blocked:true};throw error;}
+ let translated=parseParagraphBatch(result.text,1)[0],nameLockFallback=false;
+ if(!validateLockedOutput(translated,paraLocks,expectedNameLockCounts(locked,paraLocks))){
+  const retryPrompt=masterPrompt({style:novel.style,glossary,locks:[],source:item.text,previousTail:'',sourceContext:''})+'\n\nOUTPUT CONTRACT: Return ONLY a valid JSON array containing exactly one string: the complete Myanmar translation of SOURCE. No markdown fences or explanation.';
+  try{result=await runTwoModelTask(primaryAiTranslate,retryPrompt,'TRANSLATE_PARAGRAPH_NO_NAMELOCK',{fallbackOnProhibited:false,jsonMode:true});}
+  catch(error){if(isProhibitedContent(error))return {blocked:true};throw error;}
+  translated=parseParagraphBatch(result.text,1)[0];nameLockFallback=true;
  }
- if(!validateLockedOutput(geminiOutput,markerLocks,expected)||!paragraphMarkersInOrder(geminiOutput,markerLocks)){
-  console.warn('PHASE 1: Gemini did not preserve paragraph marker IDs; using local HY-MT3 for the full chapter to avoid a corrupted reconstruction.');
-  return {...await runWholeChapterLocal(source,novel,glossary,locks),scan:{paragraphCount:scan.paragraphs.length,localParagraphIds:risky.map(p=>p.id),reason:'paragraph-marker-mismatch'}};
- }
- if(!validateLockedOutput(geminiOutput,safeGlossaryLocks,expected)){
-  console.warn('PHASE 1: NameLock validation failed; retrying the safe chapter once without glossary NameLock while keeping paragraph IDs protected.');
-  const markerOnlySource=maskedSource;
-  const markerOnlyExpected=expectedNameLockCounts(markerOnlySource,markerLocks);
+ if(!translated.trim())throw new Error('Gemini returned an empty translation for paragraph '+item.id+'.');
+ if(!nameLockFallback)translated=restoreNameLocks(translated,paraLocks);
+ return {blocked:false,text:translated,nameLockFallback,model:result.model};
+}
+async function translateChapterWithParagraphRouting(source,novel,glossary,locks){
+ const scan=scanNsfwParagraphs(source),results=new Map(),localQueue=[];
+ const risky=scan.paragraphs.filter(paragraph=>paragraph.risk);
+ for(const paragraph of risky)localQueue.push({paragraph,reason:'heuristic'});
+ const candidates=scan.paragraphs.filter(paragraph=>!paragraph.risk);
+ const batchSize=10;
+ let nameLockFallback=false;
+ console.log('NSFW paragraph routing: '+scan.paragraphs.length+' paragraphs; heuristic-local='+risky.length+'; Gemini-candidates='+candidates.length+'; batchSize='+batchSize);
+ for(let offset=0;offset<candidates.length;offset+=batchSize){
+  const batch=candidates.slice(offset,offset+batchSize);
+  const batchLocks=[];
+  for(const item of batch)for(const lock of paragraphNameLocks(item.text,locks))if(!batchLocks.some(existing=>existing.token===lock.token))batchLocks.push(lock);
+  let batchTranslations=null;
   try{
-   result=await runTwoModelTask(primaryAiTranslate,masterPrompt({style:novel.style,glossary,locks:markerLocks,source:markerOnlySource,previousTail:'',sourceContext:''}),'TRANSLATE_NO_NAMELOCK',{fallbackOnProhibited:false});
-   geminiOutput=String(result.text||'').trim();activeGeminiLocks=markerLocks;nameLockFallback=true;
+   const prompt=paragraphBatchPrompt(batch,novel,glossary,batchLocks);
+   const result=await runTwoModelTask(primaryAiTranslate,prompt,'TRANSLATE_PARAGRAPH_BATCH',{fallbackOnProhibited:false,jsonMode:true});
+   batchTranslations=parseParagraphBatch(result.text,batch.length);
+   for(let index=0;index<batch.length;index++){
+    const item=batch[index],paraLocks=paragraphNameLocks(item.text,locks),locked=lockText(item.text,paraLocks);
+    if(!validateLockedOutput(batchTranslations[index],paraLocks,expectedNameLockCounts(locked,paraLocks)))throw new Error('NameLock validation failed for paragraph '+item.id+' in Gemini batch.');
+   }
+   for(let index=0;index<batch.length;index++){
+    const item=batch[index],paraLocks=paragraphNameLocks(item.text,locks);
+    results.set(item.id,restoreNameLocks(batchTranslations[index],paraLocks));
+   }
+   console.log('Gemini paragraph batch '+(Math.floor(offset/batchSize)+1)+' completed: '+batch.length+' paragraphs.');
+   continue;
   }catch(error){
-   if(!isProhibitedContent(error))throw error;
-   return {...await runWholeChapterLocal(source,novel,glossary,locks),scan:{paragraphCount:scan.paragraphs.length,localParagraphIds:risky.map(p=>p.id),reason:'gemini-prohibited-on-namelock-retry'}};
+   if(!isProhibitedContent(error)&&!(error instanceof SyntaxError)&&!/^Gemini paragraph batch/.test(String(error?.message||''))&&!/NameLock validation failed/.test(String(error?.message||'')))throw error;
+   if(isProhibitedContent(error))console.warn('Gemini batch blocked; isolating '+batch.length+' paragraphs individually.');
+   else console.warn('Gemini batch output could not be validated; isolating '+batch.length+' paragraphs individually: '+String(error?.message||error));
   }
-  if(!validateLockedOutput(geminiOutput,markerLocks,markerOnlyExpected)||!paragraphMarkersInOrder(geminiOutput,markerLocks)){
-   return {...await runWholeChapterLocal(source,novel,glossary,locks),scan:{paragraphCount:scan.paragraphs.length,localParagraphIds:risky.map(p=>p.id),reason:'paragraph-marker-mismatch-after-retry'}};
+  for(const item of batch){
+   const single=await translateOneGeminiParagraph(item,novel,glossary,locks);
+   if(single.blocked){localQueue.push({paragraph:item,reason:'gemini-prohibited'});continue;}
+   results.set(item.id,single.text);nameLockFallback=nameLockFallback||single.nameLockFallback;
   }
  }
- let output=restoreNameLocks(geminiOutput,activeGeminiLocks);
- const localParagraphIds=[];
- for(const paragraph of risky){
-  const paraLocks=paragraphNameLocks(paragraph.text,locks);
+ // Local Queue is deliberately sequential (concurrency = 1) to protect CPU and RAM.
+ for(const queued of localQueue){
+  const paragraph=queued.paragraph,paraLocks=paragraphNameLocks(paragraph.text,locks);
   const lockedParagraph=lockText(paragraph.text,paraLocks);
   const localPrompt=masterPrompt({style:novel.style,glossary,locks:paraLocks,source:lockedParagraph,previousTail:'',sourceContext:paragraphContext(scan,paragraph)});
-  let localResult;
-  try{localResult=await runLocalHyMt3Task(localPrompt,'NSFW_PARAGRAPH_'+String(paragraph.id).padStart(4,'0'));}
-  catch(error){
-   console.warn('PHASE 1: Local paragraph '+paragraph.id+' failed; retrying the entire chapter locally: '+String(error?.message||error));
-   return {...await runWholeChapterLocal(source,novel,glossary,locks),scan:{paragraphCount:scan.paragraphs.length,localParagraphIds:risky.map(p=>p.id),reason:'partial-local-failed'}};
-  }
-  const localText=String(localResult.text||'').trim();
+  let localResult=await runLocalHyMt3Task(localPrompt,'NSFW_PARAGRAPH_'+String(paragraph.id).padStart(4,'0'));
+  let localText=String(localResult.text||'').trim();
   if(!localText||!validateLockedOutput(localText,paraLocks,expectedNameLockCounts(lockedParagraph,paraLocks))){
-   console.warn('PHASE 1: Local paragraph '+paragraph.id+' failed validation; retrying the entire chapter locally.');
-   return {...await runWholeChapterLocal(source,novel,glossary,locks),scan:{paragraphCount:scan.paragraphs.length,localParagraphIds:risky.map(p=>p.id),reason:'partial-local-validation-failed'}};
-  }
-  const restored=restoreNameLocks(localText,paraLocks);
-  const marker=markerLocks.find(item=>item.paragraphId===paragraph.id);
-  output=output.split(marker.translation).join(restored);
-  localParagraphIds.push(paragraph.id);
+   console.warn('Local paragraph '+paragraph.id+' failed NameLock validation; retrying once without NameLock.');
+   localResult=await runLocalHyMt3Task(masterPrompt({style:novel.style,glossary,locks:[],source:paragraph.text,previousTail:'',sourceContext:paragraphContext(scan,paragraph)}),'NSFW_PARAGRAPH_NO_NAMELOCK_'+String(paragraph.id).padStart(4,'0'));
+   localText=String(localResult.text||'').trim();nameLockFallback=true;
+  }else localText=restoreNameLocks(localText,paraLocks);
+  if(!localText)throw new Error('Local HY-MT3 returned an empty translation for paragraph '+paragraph.id+'.');
+  results.set(paragraph.id,localText);
+  console.log('Local Queue completed paragraph '+paragraph.id+' ('+queued.reason+').');
  }
- if(markerLocks.some(item=>output.includes(item.translation)))return {...await runWholeChapterLocal(source,novel,glossary,locks),scan:{paragraphCount:scan.paragraphs.length,localParagraphIds,reason:'unreplaced-paragraph-marker'}};
- if(!output.trim())throw new Error('Phase 1 returned an empty reconstructed chapter.');
- return {translation:output,model:'Gemini + HY-MT3 (paragraph routing)',fallback:true,nameLockFallback,scan:{paragraphCount:scan.paragraphs.length,localParagraphIds}};
+ const output=scan.parts.map(part=>{
+  if(part.type!=='paragraph')return part.text;
+  const translated=results.get(part.id);
+  if(!translated)throw new Error('Paragraph '+part.id+' has no translation result; chapter reconstruction stopped to prevent missing text.');
+  return translated;
+ }).join('');
+ if(!output.trim()&&String(source||'').trim())throw new Error('Phase 1 returned an empty reconstructed chapter.');
+ const localParagraphIds=localQueue.map(item=>item.paragraph.id).sort((a,b)=>a-b);
+ return {translation:output,model:localQueue.length?'Gemini + HY-MT3 (paragraph routing)':'Gemini ('+MODELS[0]+'/'+MODELS[1]+')',fallback:localQueue.length>0,nameLockFallback,scan:{paragraphCount:scan.paragraphs.length,localParagraphIds,localReasons:localQueue.map(item=>({id:item.paragraph.id,reason:item.reason})),batchSize,geminiParagraphCount:candidates.length-localQueue.filter(item=>item.reason==='gemini-prohibited').length}};
 }
 app.post('/api/translate',async(req,res)=>{try{
  const {novelId,episodeId,source,deferSave=false,provider='gemini'}=req.body;
