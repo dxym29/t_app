@@ -82,7 +82,7 @@ async function runLocalHyMt3Task(prompt,tag,jsonMode=false){
  await writeLocalAiDiagnostic('REQUEST START tag='+tag+' model='+LOCAL_HYMT3_MODEL+' url='+url+' jsonMode='+Boolean(jsonMode));
  let response;
  try{
-  response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:LOCAL_HYMT3_MODEL,messages:[{role:'user',content:String(prompt)}],stream:false,...(jsonMode?{format:'json'}:{}),options:{temperature:jsonMode?0.1:0.2,num_ctx:8192}}),signal:AbortSignal.timeout(Number(process.env.LOCAL_AI_TIMEOUT_MS)||600000)});
+  response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:LOCAL_HYMT3_MODEL,messages:[{role:'user',content:String(prompt)}],stream:false,...(jsonMode?{format:'json'}:{}),keep_alive:"30m",options:{temperature:jsonMode?0.1:0.2,num_ctx:8192,num_thread:4}}),signal:AbortSignal.timeout(Number(process.env.LOCAL_AI_TIMEOUT_MS)||600000)});
  }catch(error){
   const elapsed=Date.now()-started,details=describeLocalAiError(error);
   const diagnostic=JSON.stringify(details);
