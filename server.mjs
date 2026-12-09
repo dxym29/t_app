@@ -68,7 +68,7 @@ async function runLocalHyMt3Task(prompt,tag,jsonMode=false){
  if(!response.ok)throw new Error('Local HY-MT3 fallback failed (HTTP '+response.status+'): '+String(data?.error||data?.message||'Ollama request failed'));
  const text=String(data?.message?.content||'').trim();
  if(!text)throw new Error('Local HY-MT3 fallback returned empty output for '+tag+'. Check that model "'+LOCAL_HYMT3_MODEL+'" is installed in Ollama.');
- console.log(tag+': Gemini PROHIBITED_CONTENT; completed with local model '+LOCAL_HYMT3_MODEL+'.');
+ console.log(tag+': completed with local model '+LOCAL_HYMT3_MODEL+'.');
  return {text,model:LOCAL_HYMT3_MODEL,provider:'local-hymt3',fallback:true,finishReasons:[]};
 }
 async function runTwoModelTask(primaryAi,prompt,tag,options={}){
@@ -390,6 +390,7 @@ function createParagraphMarkerLocks(paragraphs,existingLocks){
   return {type:'local-paragraph',original:paragraph.text,translation:`__LOCAL_PARAGRAPH_${String(paragraph.id).padStart(4,'0')}__`,token,paragraphId:paragraph.id,synthetic:true};
  });
 }
+function paragraphMarkersInOrder(text,markerLocks){let previous=-1;for(const item of [...markerLocks].sort((a,b)=>a.paragraphId-b.paragraphId)){const index=String(text||'').indexOf(item.token);if(index<0||index<=previous)return false;previous=index;}return true;}
 function paragraphContext(scan,paragraph){
  const index=scan.paragraphs.findIndex(item=>item.id===paragraph.id);
  const previous=scan.paragraphs[index-1]?.text||'';
@@ -413,6 +414,8 @@ async function runWholeChapterLocal(source,novel,glossary,locks){
 async function translateChapterWithParagraphRouting(source,novel,glossary,locks){
  const scan=scanNsfwParagraphs(source);
  const risky=scan.paragraphs.filter(paragraph=>paragraph.risk);
+ if(risky.length)console.log('NSFW scanner: '+risky.length+'/'+scan.paragraphs.length+' paragraphs flagged; IDs='+risky.map(p=>p.id).join(','));
+ if(risky.length&&risky.length===scan.paragraphs.length){console.warn('PHASE 1: Every paragraph was flagged; translating the full chapter locally.');return {...await runWholeChapterLocal(source,novel,glossary,locks),scan:{paragraphCount:scan.paragraphs.length,localParagraphIds:risky.map(p=>p.id),reason:'all-paragraphs-flagged'}};}
  if(!risky.length){
   try{
    const lockedSource=lockText(source,locks),expected=expectedNameLockCounts(lockedSource,locks);
@@ -447,7 +450,7 @@ async function translateChapterWithParagraphRouting(source,novel,glossary,locks)
   console.warn('PHASE 1: Gemini still returned PROHIBITED_CONTENT after paragraph masking; switching the entire chapter to local HY-MT3.');
   return {...await runWholeChapterLocal(source,novel,glossary,locks),scan:{paragraphCount:scan.paragraphs.length,localParagraphIds:risky.map(p=>p.id),reason:'gemini-prohibited-after-mask'}};
  }
- if(!validateLockedOutput(geminiOutput,markerLocks,expected)){
+ if(!validateLockedOutput(geminiOutput,markerLocks,expected)||!paragraphMarkersInOrder(geminiOutput,markerLocks)){
   console.warn('PHASE 1: Gemini did not preserve paragraph marker IDs; using local HY-MT3 for the full chapter to avoid a corrupted reconstruction.');
   return {...await runWholeChapterLocal(source,novel,glossary,locks),scan:{paragraphCount:scan.paragraphs.length,localParagraphIds:risky.map(p=>p.id),reason:'paragraph-marker-mismatch'}};
  }
@@ -462,7 +465,7 @@ async function translateChapterWithParagraphRouting(source,novel,glossary,locks)
    if(!isProhibitedContent(error))throw error;
    return {...await runWholeChapterLocal(source,novel,glossary,locks),scan:{paragraphCount:scan.paragraphs.length,localParagraphIds:risky.map(p=>p.id),reason:'gemini-prohibited-on-namelock-retry'}};
   }
-  if(!validateLockedOutput(geminiOutput,markerLocks,markerOnlyExpected)){
+  if(!validateLockedOutput(geminiOutput,markerLocks,markerOnlyExpected)||!paragraphMarkersInOrder(geminiOutput,markerLocks)){
    return {...await runWholeChapterLocal(source,novel,glossary,locks),scan:{paragraphCount:scan.paragraphs.length,localParagraphIds:risky.map(p=>p.id),reason:'paragraph-marker-mismatch-after-retry'}};
   }
  }
