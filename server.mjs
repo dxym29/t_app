@@ -82,7 +82,7 @@ async function runLocalHyMt3Task(prompt,tag,jsonMode=false){
  await writeLocalAiDiagnostic('REQUEST START tag='+tag+' model='+LOCAL_HYMT3_MODEL+' url='+url+' jsonMode='+Boolean(jsonMode));
  let response;
  try{
-  response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:LOCAL_HYMT3_MODEL,messages:[{role:'user',content:String(prompt)}],stream:false,...(jsonMode?{format:'json'}:{}),keep_alive:"30m",options:{temperature:jsonMode?0.1:0.2,num_ctx:8192,num_thread:4}}),signal:AbortSignal.timeout(Number(process.env.LOCAL_AI_TIMEOUT_MS)||600000)});
+  response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:LOCAL_HYMT3_MODEL,messages:[{role:'user',content:String(prompt)}],stream:true,...(jsonMode?{format:'json'}:{}),keep_alive:"30m",options:{temperature:jsonMode?0.1:0.2,num_ctx:8192,num_thread:4}}),signal:AbortSignal.timeout(Number(process.env.LOCAL_AI_TIMEOUT_MS)||600000)});
  }catch(error){
   const elapsed=Date.now()-started,details=describeLocalAiError(error);
   const diagnostic=JSON.stringify(details);
@@ -90,24 +90,80 @@ async function runLocalHyMt3Task(prompt,tag,jsonMode=false){
   await writeLocalAiDiagnostic('REQUEST FAILED tag='+tag+' elapsedMs='+elapsed+' error='+diagnostic);
   throw new Error('Local HY-MT3 connection failed at '+url+' after '+elapsed+' ms. Details: '+details.map(x=>[x.name,x.code,x.syscall,x.address,x.port,x.message].filter(Boolean).join(' ')).join(' -> '));
  }
- let data={},responseText='';
- try{responseText=await response.text();data=responseText?JSON.parse(responseText):{};}
- catch(error){
-  const elapsed=Date.now()-started;
-  await writeLocalAiDiagnostic('RESPONSE PARSE FAILED tag='+tag+' status='+response.status+' elapsedMs='+elapsed+' error='+String(error?.message||error)+' bodyPreview='+responseText.slice(0,1000));
-  throw new Error('Local HY-MT3 returned an unreadable response (HTTP '+response.status+'). Check local-ai.log.');
- }
+ const headersAt=Date.now();
+ await writeLocalAiDiagnostic('RESPONSE HEADERS tag='+tag+' status='+response.status+' elapsedMs='+(headersAt-started));
  if(!response.ok){
-  const elapsed=Date.now()-started,serverError=String(data?.error||data?.message||responseText||'Ollama request failed');
-  await writeLocalAiDiagnostic('HTTP FAILED tag='+tag+' status='+response.status+' elapsedMs='+elapsed+' error='+serverError.slice(0,1500));
+  let body='';
+  try{body=await response.text()}catch(error){body='Could not read error body: '+String(error?.message||error)}
+  const elapsed=Date.now()-started,serverError=body.slice(0,1500)||('HTTP '+response.status);
+  await writeLocalAiDiagnostic('HTTP FAILED tag='+tag+' status='+response.status+' elapsedMs='+elapsed+' error='+serverError);
   throw new Error('Local HY-MT3 fallback failed (HTTP '+response.status+'): '+serverError);
  }
- const text=String(data?.message?.content||'').trim(),elapsed=Date.now()-started;
+ if(!response.body||typeof response.body.getReader!=='function'){
+  await writeLocalAiDiagnostic('STREAM UNAVAILABLE tag='+tag+' status='+response.status);
+  throw new Error('Local HY-MT3 returned a response without a readable stream.');
+ }
+ const reader=response.body.getReader(),decoder=new TextDecoder();
+ let buffer='',content='',firstChunkAt=null,donePayload=null,streamError=null;
+ try{
+  while(true){
+   const {value,done}=await reader.read();
+   if(done)break;
+   if(firstChunkAt===null){
+    firstChunkAt=Date.now();
+    await writeLocalAiDiagnostic('FIRST STREAM CHUNK tag='+tag+' elapsedMs='+(firstChunkAt-started));
+   }
+   buffer+=decoder.decode(value,{stream:true});
+   const lines=buffer.split(/\r?\n/);
+   buffer=lines.pop()||'';
+   for(const line of lines){
+    if(!line.trim())continue;
+    let item;
+    try{item=JSON.parse(line)}catch(error){
+     streamError=new Error('Malformed Ollama stream JSON: '+String(error?.message||error)+'; line='+line.slice(0,500));
+     break;
+    }
+    if(item.error){streamError=new Error(String(item.error));break;}
+    if(typeof item.message?.content==='string')content+=item.message.content;
+    if(item.done===true){donePayload=item;break;}
+   }
+   if(streamError||donePayload)break;
+  }
+  if(!streamError&&!donePayload){
+   buffer+=decoder.decode();
+   if(buffer.trim()){
+    try{
+     const item=JSON.parse(buffer);
+     if(item.error)streamError=new Error(String(item.error));
+     else{
+      if(typeof item.message?.content==='string')content+=item.message.content;
+      if(item.done===true)donePayload=item;
+     }
+    }catch(error){streamError=new Error('Malformed final Ollama stream JSON: '+String(error?.message||error));}
+   }
+  }
+ }catch(error){streamError=error;}
+ finally{
+  if(streamError||!donePayload){
+   try{await reader.cancel()}catch{}
+  }
+ }
+ const elapsed=Date.now()-started;
+ if(streamError){
+  const details=describeLocalAiError(streamError);
+  await writeLocalAiDiagnostic('STREAM FAILED tag='+tag+' elapsedMs='+elapsed+' receivedChars='+content.length+' error='+JSON.stringify(details));
+  throw new Error('Local HY-MT3 stream failed for '+tag+': '+String(streamError?.message||streamError));
+ }
+ if(!donePayload){
+  await writeLocalAiDiagnostic('STREAM INCOMPLETE tag='+tag+' elapsedMs='+elapsed+' receivedChars='+content.length+' reason=connection-closed-before-done');
+  throw new Error('Local HY-MT3 stream ended before Ollama reported completion for '+tag+'. Partial output was discarded.');
+ }
+ const text=content.trim();
  if(!text){
-  await writeLocalAiDiagnostic('EMPTY OUTPUT tag='+tag+' status='+response.status+' elapsedMs='+elapsed+' responseKeys='+Object.keys(data||{}).join(','));
+  await writeLocalAiDiagnostic('EMPTY OUTPUT tag='+tag+' status='+response.status+' elapsedMs='+elapsed+' responseDone=true');
   throw new Error('Local HY-MT3 fallback returned empty output for '+tag+'. Check local-ai.log and confirm model "'+LOCAL_HYMT3_MODEL+'" is installed.');
  }
- await writeLocalAiDiagnostic('REQUEST OK tag='+tag+' elapsedMs='+elapsed+' outputChars='+text.length+' model='+LOCAL_HYMT3_MODEL);
+ await writeLocalAiDiagnostic('REQUEST OK tag='+tag+' elapsedMs='+elapsed+' firstChunkMs='+(firstChunkAt===null?'none':firstChunkAt-started)+' outputChars='+text.length+' model='+LOCAL_HYMT3_MODEL+' done=true');
  console.log(tag+': completed with local model '+LOCAL_HYMT3_MODEL+' in '+elapsed+' ms.');
  return {text,model:LOCAL_HYMT3_MODEL,provider:'local-hymt3',fallback:true,finishReasons:[]};
 }
