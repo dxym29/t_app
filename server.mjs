@@ -497,7 +497,7 @@ async function runWholeChapterLocal(source,novel,glossary,locks){
  return {translation:output,model:LOCAL_HYMT3_MODEL,fallback:true,provider:'local-hymt3',nameLockFallback,fullChapterFallback:true};
 }
 function parseParagraphBatch(text,expectedCount){
- let raw=String(text||'').trim().replace(/^\uFEFF/,'').replace(/^\`\`\`(?:json)?\s*/i,'').replace(/\s*\`\`\`$/,'').trim();
+ let raw=String(text||'').trim().replace(/^\uFEFF/,'').replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
  let parsed;
  try{parsed=JSON.parse(raw)}catch(firstError){
   const start=raw.indexOf('['),end=raw.lastIndexOf(']');
