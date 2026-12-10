@@ -530,7 +530,7 @@ async function buildTemplateWorkbook(novelId,fromChapter=null,toChapter=null,sel
   ns.columns=[{width:30},{width:70}];
   const cs=wb.addWorksheet('Chapters');
   cs.addRow(['chapterNo','title','content','publishImmediately']);
-  for(const e of episodes)cs.addRow([Number(e.number),excelValue(e.title),excelValue(e.translation),'FALSE']);
+  for(const e of episodes)cs.addRow([Number(e.number),'Chapter '+Number(e.number),excelValue(e.translation),'FALSE']);
   cs.columns=[{width:14},{width:32},{width:80},{width:22}];
   for(const ws of [ns,cs]){
     ws.getRow(1).eachCell(cell=>{cell.fill=headerFill;cell.font=headerFont;cell.alignment={vertical:'center',wrapText:true};});
