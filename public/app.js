@@ -30,7 +30,7 @@ document.addEventListener('click',async e=>{
   }catch(err){setStatus(err.message||'Could not open chapter')}
 });
 const $=id=>document.getElementById(id);
-let novels=[],episodes=[],glossary=null,currentNovel=null,currentEpisode=null,extractedCandidates=[];
+let novels=[],episodes=[],glossary=null,currentNovel=null,currentEpisode=null,extractedCandidates=[],glossaryReviewItems=[];
 async function api(url,opts={}){const r=await fetch(url,{headers:{'Content-Type':'application/json',...(opts.headers||{})},...opts});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'Request failed');return j}
 function askInputDialog({title,label,placeholder='',value='',numeric=false}){
  return new Promise(resolve=>{
@@ -65,11 +65,44 @@ function cleanTermText(text=''){return String(text??'').replace(/\s+/g,' ').trim
 function updateStats(){const s=$('source').value,p1=$('translation').value,p2=$('polishedTranslation').value;$('sourceStats').textContent=`Source characters: ${charCount(s).toLocaleString()}`;$('pass1Stats').textContent=`Pass 1 characters: ${charCount(p1).toLocaleString()}`;$('pass2Stats').textContent=p2.trim()?`Pass 2 characters: ${charCount(p2).toLocaleString()} • Difference vs Pass 1: ${charCount(p2)-charCount(p1)>=0?'+':''}${(charCount(p2)-charCount(p1)).toLocaleString()}`:'Pass 2 not generated yet.'}
 function clearNovel(){$('novelName').value='';$('novelStyle').value='';$('episodeSelect').innerHTML='';$('episodes').innerHTML='';$('glossary').innerHTML='';$('extractedGlossary').textContent='No extraction yet.';extractedCandidates=[]}
 async function loadNovels(){novels=await api('/api/novels');$('novelSelect').innerHTML=novels.map(n=>`<option value="${n.id}">${esc(n.name)}</option>`).join('');if(!novels.length){currentNovel=null;clearNovel();return}const saved=sessionStorage.getItem('novelId');currentNovel=novels.find(n=>n.id===saved)||novels[0];$('novelSelect').value=currentNovel.id;await loadNovel()}
-async function loadNovel(){currentNovel=novels.find(n=>n.id===$('novelSelect').value)||currentNovel;if(!currentNovel)return;sessionStorage.setItem('novelId',currentNovel.id);$('novelName').value=currentNovel.name;$('novelStyle').value=currentNovel.style||'';const[g,list]=await Promise.all([api(`/api/glossary/${currentNovel.id}`),api(`/api/episodes/${currentNovel.id}/list`)]);glossary=g;renderGlossary();episodes=list;renderEpisodes();loadEpisodeSummary().catch(e=>console.warn('Episode summary unavailable:',e));loadOutputStatus().catch(e=>console.warn('Output status unavailable:',e));$('episodeSelect').innerHTML=episodes.map(e=>`<option value="${e.id}">#${e.number} ${esc(e.title||'')}</option>`).join('');const saved=sessionStorage.getItem('episodeId');const selected=episodes.find(e=>e.id===saved)||episodes[0];if(selected){$('episodeSelect').value=selected.id;await loadEpisode(selected)}else clearEpisode()}
+async function loadNovel(){currentNovel=novels.find(n=>n.id===$('novelSelect').value)||currentNovel;if(!currentNovel)return;sessionStorage.setItem('novelId',currentNovel.id);$('novelName').value=currentNovel.name;$('novelStyle').value=currentNovel.style||'';const[g,list]=await Promise.all([api(`/api/glossary/${currentNovel.id}`),api(`/api/episodes/${currentNovel.id}/list`)]);glossary=g;renderGlossary();await loadGlossaryReview().catch(e=>{console.warn('Glossary review queue unavailable:',e);});episodes=list;renderEpisodes();loadEpisodeSummary().catch(e=>console.warn('Episode summary unavailable:',e));loadOutputStatus().catch(e=>console.warn('Output status unavailable:',e));$('episodeSelect').innerHTML=episodes.map(e=>`<option value="${e.id}">#${e.number} ${esc(e.title||'')}</option>`).join('');const saved=sessionStorage.getItem('episodeId');const selected=episodes.find(e=>e.id===saved)||episodes[0];if(selected){$('episodeSelect').value=selected.id;await loadEpisode(selected)}else clearEpisode()}
 function clearEpisode(){$('episodeNumber').value='';$('episodeTitle').value='';$('source').value='';$('translation').value='';$('polishedTranslation').value='';$('extractedGlossary').textContent='No extraction yet.';extractedCandidates=[];updateStats();currentEpisode=null}
 async function loadEpisode(e){if(!e)return;const full=(e.source!==undefined&&e.translation!==undefined)?e:await api(`/api/episodes/${currentNovel.id}/${e.id}`);currentEpisode=full;$('episodeNumber').value=full.number;$('episodeTitle').value=full.title||'';$('source').value=full.source||'';$('translation').value=full.translation||'';$('polishedTranslation').value='';sessionStorage.setItem('episodeId',full.id);updateStats()}
 function renderEpisodes(){ $('episodes').innerHTML=episodes.map(e=>`<div class="ep"><b>#${e.number} ${esc(e.title||'')}</b><br><small>${esc(e.status||'')}</small></div>`).join('') }
 function renderGlossary(){const all=[];for(const type of Object.keys(glossary||{}))for(const x of glossary[type]||[])all.push({type,...x});$('glossary').innerHTML=all.map(x=>`<div class="term"><button onclick="delTerm('${x.type}','${x.id}')">Delete</button><b>${esc(x.original)} → ${esc(x.translation)}</b><small>${esc(x.type)} ${x.voice?`• ${esc(x.voice)}`:''}<br>${esc(x.note||'')}</small></div>`).join('')}
+
+async function loadGlossaryReview(){
+ if(!currentNovel){glossaryReviewItems=[];renderGlossaryReview();return}
+ const result=await api('/api/glossary-review/'+encodeURIComponent(currentNovel.id));
+ glossaryReviewItems=Array.isArray(result.items)?result.items:[];
+ renderGlossaryReview();
+}
+function renderGlossaryReview(){
+ const host=$('glossaryReview'),count=$('glossaryReviewCount');if(!host)return;
+ if(count)count.textContent=String(glossaryReviewItems.length)+' pending';
+ host.innerHTML=glossaryReviewItems.length?glossaryReviewItems.map(item=>{
+  const meta=item.review||{},reason=String(meta.reason||'Needs review').replace(/_/g,' ');
+  return '<div class="term"><b>'+esc(item.original)+' →</b><input data-review-translation="'+esc(item.id)+'" value="'+esc(item.translation||'')+'" aria-label="Myanmar translation for '+esc(item.original)+'"><small>'+esc(item.type)+' • '+esc(reason)+' • confidence '+Math.round(Number(meta.confidence||0)*100)+'%'+(meta.context?'<br>Context: '+esc(meta.context):'')+(meta.aliasOf?'<br>Possible alias of: '+esc(meta.aliasOf):'')+'<br>Chapter '+esc(String(meta.chapterNo||'?'))+'</small><div class="row"><button type="button" data-glossary-review="approve" data-review-id="'+esc(item.id)+'">Approve</button><button type="button" class="danger" data-glossary-review="reject" data-review-id="'+esc(item.id)+'">Reject</button></div></div>';
+ }).join(''):'<p class="muted">Review လုပ်ရန် Glossary အသစ် မရှိသေးပါ။</p>';
+}
+async function handleGlossaryReview(action,id){
+ if(!currentNovel||!id)return;
+ if(action==='approve'){
+  const field=document.querySelector('[data-review-translation="'+CSS.escape(id)+'"]');
+  const translation=String(field?.value||'').trim();
+  await api('/api/glossary-review/'+encodeURIComponent(currentNovel.id)+'/'+encodeURIComponent(id)+'/approve',{method:'POST',body:JSON.stringify({translation})});
+ }else{
+  if(!confirm('ဒီ Glossary candidate ကို ပယ်ဖျက်မှာ သေချာပါသလား။'))return;
+  await api('/api/glossary-review/'+encodeURIComponent(currentNovel.id)+'/'+encodeURIComponent(id),{method:'DELETE'});
+ }
+ glossary=await api('/api/glossary/'+currentNovel.id);renderGlossary();await loadGlossaryReview();saveNotice(action==='approve'?'Glossary approved':'Glossary rejected');
+}
+window.refreshGlossaryReview=loadGlossaryReview;
+document.addEventListener('click',e=>{
+ const button=e.target.closest('[data-glossary-review]');if(!button)return;
+ handleGlossaryReview(button.dataset.glossaryReview,button.dataset.reviewId).catch(error=>setStatus(error.message||'Glossary review failed'));
+});
+
 function renderExtracted(g){extractedCandidates=[];const rows=[];for(const type of ['characters','items','organizations','locations'])for(const x of g[type]||[]){const index=extractedCandidates.length;const original=cleanTermText(x.original),suggested=cleanTermText(x.suggested);if(!original)continue;extractedCandidates.push({type,original,suggested});rows.push(`<div class="term"><button type="button" onclick="addExtractedGlossary(${index})">Add</button><b>${esc(original)} → ${esc(suggested)}</b><small>${esc(type)}</small></div>`)}$('extractedGlossary').innerHTML=rows.length?rows.join(''):'No important recurring entities found.'}
 function addExtractedGlossary(index){const x=extractedCandidates[index];if(!x)return;$('termType').value=x.type;$('termOriginal').value=cleanTermText(x.original);$('termTranslation').value=cleanTermText(x.suggested);$('termNote').value='';$('termVoice').value='';$('termOriginal').focus();setStatus(`Added to Glossary editor • ${x.original}`,true)}
 async function fetchChapter(){const url=$('chapterUrl').value.trim();if(!url)return alert('Paste a NovelPing chapter URL first.');$('fetchChapterBtn').disabled=true;$('fetchStatus').textContent='Fetching chapter...';setStatus('Fetching chapter from NovelPing...',true);try{const j=await api('/api/fetch-chapter',{method:'POST',body:JSON.stringify({url})});$('source').value=j.source||'';if(j.number)$('episodeNumber').value=j.number;if(j.title)$('episodeTitle').value=j.title;updateStats();$('fetchStatus').textContent=`Fetched ${j.number?`Chapter ${j.number} • `:''}${j.sourceChars.toLocaleString()} characters` ;setStatus('Chapter fetched into Original. Nothing was saved to the database yet.',true)}catch(e){$('fetchStatus').textContent='Fetch failed.';setStatus(e.message)}finally{$('fetchChapterBtn').disabled=false}}
