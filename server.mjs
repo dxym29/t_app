@@ -486,7 +486,7 @@ async function addAutoGlossaryForChapter(novelId,chapterNo,source){
     const validMyanmar=isMyanmarGlossaryText(translation);
     const sameAsOriginal=normalizeGlossaryKey(original)===translationKey;
     const duplicateTranslation=seenTranslation.has(translationKey);
-    const validStrategy=classification.consistent&&((['person','place','organization','named_creature'].includes(entityType)&&translationStrategy==='transliterate')||(['named_skill','named_spell','named_item','named_technique','named_realm','named_event'].includes(entityType)&&['semantic','hybrid','transliterate','preserve_original'].includes(translationStrategy))||(['title_or_epithet'].includes(entityType)&&['semantic','hybrid'].includes(translationStrategy));
+    const validStrategy=classification.consistent&&((['person','place','organization','named_creature'].includes(entityType)&&translationStrategy==='transliterate')||(['named_skill','named_spell','named_item','named_technique','named_realm','named_event'].includes(entityType)&&['semantic','hybrid','transliterate','preserve_original'].includes(translationStrategy))||(['title_or_epithet'].includes(entityType)&&['semantic','hybrid'].includes(translationStrategy)));
     const confident=confidence>=0.88;
     const autoEligible=validMyanmar&&!sameAsOriginal&&validStrategy&&confident&&contextValid&&!aliasOf&&!duplicateTranslation&&existing.length+added<limit;
     if(autoEligible){
