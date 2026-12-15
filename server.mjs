@@ -223,6 +223,8 @@ RULES:
 - Each entity appears once. Copy its canonical original spelling EXACTLY from SOURCE, preserving the source script. The original field must be a literal substring of SOURCE. Never translate, transliterate, romanize, or convert the original field into English.
 - Return at most 90 candidates, prioritizing recurring and story-critical named entities.
 - The suggested field must always be natural Myanmar text in Myanmar script, translated or transliterated DIRECTLY from the original source term. Never provide English explanations, pinyin, or Chinese-to-English glosses. Never include terms absent from SOURCE.
+- For every person / character name and place name, preserve the entity identity: transliterate the name phonetically into Myanmar script; NEVER translate the dictionary meaning of a personal name into Burmese words. If a name has an attached epithet/title, keep the name transliterated and translate the title separately only when it is clearly a title.
+- Use kind=proper_name for personal names, place names, organization names, and uniquely named entities whose identity must be preserved. Use kind=named_term only for a genuinely named spell, skill, item, event, realm, or technique whose meaning should be rendered naturally in Myanmar. Use kind=uncertain when context does not establish this.
 - Do not translate the story or summarize the chapter.
 - Return exactly one valid JSON object, no Markdown or commentary.
 - Each entry must contain string fields "original", "suggested", "kind", "context", "aliasOf", and numeric "confidence" from 0 to 1. kind must be one of proper_name, named_term, generic, or uncertain. Identify whether each candidate is a true proper name / uniquely named term; do not classify ordinary words or literal descriptions as proper names. For personal and place names, preserve identity and transliterate into Myanmar script rather than translating their dictionary meaning. For named spells/skills/items, translate the concept naturally only when it is genuinely a named term. Never turn "Nightmare Spell" into a literal phrase just because its words have meanings unless the story uses it as a descriptive phrase. Use empty arrays when none.
@@ -445,7 +447,7 @@ ${samples.join('\n\n===== NEXT CHAPTER SAMPLE =====\n\n')}`;
 }catch(e){fail(res,e)}});
 app.delete('/api/novels/:id',async(req,res)=>{try{await q(supabase.from('novels').delete().eq('id',req.params.id));res.json({ok:true})}catch(e){fail(res,e)}});
 app.get('/api/glossary/:novelId',async(req,res)=>{try{res.json(await getGlossary(req.params.novelId))}catch(e){fail(res,e)}});
-app.post('/api/glossary/:novelId',async(req,res)=>{try{res.json(await q(supabase.from('glossary_terms').upsert({novel_id:req.params.novelId,type:req.body.type,original:req.body.original,translation:req.body.translation,note:req.body.note||'',voice:req.body.voice||''},{onConflict:'novel_id,type,original'}).select().single()))}catch(e){fail(res,e)}});
+app.post('/api/glossary/:novelId',async(req,res)=>{try{if(!isMyanmarGlossaryText(req.body?.translation))return res.status(400).json({error:'Glossary translation must be Myanmar script. Please correct it before saving.'});res.json(await q(supabase.from('glossary_terms').upsert({novel_id:req.params.novelId,type:req.body.type,original:req.body.original,translation:req.body.translation,note:req.body.note||'',voice:req.body.voice||''},{onConflict:'novel_id,type,original'}).select().single()))}catch(e){fail(res,e)}});
 app.delete('/api/glossary/:novelId/:type/:id',async(req,res)=>{try{await q(supabase.from('glossary_terms').delete().eq('novel_id',req.params.novelId).eq('id',req.params.id));res.json({ok:true})}catch(e){fail(res,e)}});
 async function fetchEpisodeRows(novelId,columns,batchSize=200){
  const rows=[];
@@ -643,7 +645,7 @@ async function addAutoGlossaryForChapter(novelId,chapterNo,source){
  const allRows=await q(supabase.from('glossary_terms').select('id,type,original,translation,note').eq('novel_id',novelId).order('created_at'));
  const existing=allRows.filter(x=>!String(x.note||'').startsWith(GLOSSARY_REVIEW_PREFIX));
  const seenOriginal=new Set(allRows.map(x=>normalizeGlossaryKey(x.original)).filter(Boolean));
- const seenTranslation=new Set(existing.map(x=>normalizeGlossaryKey(x.translation)).filter(Boolean));
+ const seenTranslation=new Set(allRows.map(x=>normalizeGlossaryKey(x.translation)).filter(Boolean));
  const limit=glossaryLimitForChapter(chapterNo);let added=0,pending=0,skipped=0;const errors=[];
  const fixed=[{type:'other',original:'dao',translation:'တာအို',note:'Global fixed glossary term'},{type:'other',original:'cultivation',translation:'ကျင့်ကြံခြင်း',note:'Global fixed glossary term'}].filter(item=>String(source||'').toLowerCase().includes(item.original.toLowerCase()));
  for(const item of fixed){
