@@ -225,6 +225,7 @@ RULES:
 - The suggested field must always be natural Myanmar text in Myanmar script, translated or transliterated DIRECTLY from the original source term. Never provide English explanations, pinyin, or Chinese-to-English glosses. Never include terms absent from SOURCE.
 - For every person / character name and place name, preserve the entity identity: transliterate the name phonetically into Myanmar script; NEVER translate the dictionary meaning of a personal name into Burmese words. If a name has an attached epithet/title, keep the name transliterated and translate the title separately only when it is clearly a title.
 - Use kind=proper_name for personal names, place names, organization names, and uniquely named entities whose identity must be preserved. Use kind=named_term only for a genuinely named spell, skill, item, event, realm, or technique whose meaning should be rendered naturally in Myanmar. Use kind=uncertain when context does not establish this.
+- The context field must be a short, exact excerpt copied verbatim from SOURCE that contains the original term. Never invent or paraphrase the context excerpt.
 - Do not translate the story or summarize the chapter.
 - Return exactly one valid JSON object, no Markdown or commentary.
 - Each entry must contain string fields "original", "suggested", "kind", "context", "aliasOf", and numeric "confidence" from 0 to 1. kind must be one of proper_name, named_term, generic, or uncertain. Identify whether each candidate is a true proper name / uniquely named term; do not classify ordinary words or literal descriptions as proper names. For personal and place names, preserve identity and transliterate into Myanmar script rather than translating their dictionary meaning. For named spells/skills/items, translate the concept naturally only when it is genuinely a named term. Never turn "Nightmare Spell" into a literal phrase just because its words have meanings unless the story uses it as a descriptive phrase. Use empty arrays when none.
@@ -675,13 +676,17 @@ async function addAutoGlossaryForChapter(novelId,chapterNo,source){
     const kind=String(candidate?.kind||candidate?.entityKind||'unknown').toLowerCase().replace(/[ -]+/g,'_');
     const confidence=Math.max(0,Math.min(1,Number(candidate?.confidence)||0));
     const context=String(candidate?.context||'').trim().slice(0,500);
+    const sourceForContext=String(source||'').normalize('NFKC').replace(/\s+/g,' ').toLowerCase();
+    const contextForCheck=context.normalize('NFKC').replace(/\s+/g,' ').toLowerCase();
+    const originalForCheck=original.normalize('NFKC').replace(/\s+/g,' ').toLowerCase();
+    const contextValid=!!contextForCheck&&sourceForContext.includes(contextForCheck)&&contextForCheck.includes(originalForCheck);
     const aliasOf=String(candidate?.aliasOf||candidate?.alias_of||'').trim();
     const validMyanmar=isMyanmarGlossaryText(translation);
     const sameAsOriginal=normalizeGlossaryKey(original)===translationKey;
     const duplicateTranslation=seenTranslation.has(translationKey);
     const properKind=['proper_name','named_term','proper_named_term'].includes(kind);
     const confident=confidence>=0.88;
-    const autoEligible=validMyanmar&&!sameAsOriginal&&properKind&&confident&&!aliasOf&&!duplicateTranslation&&existing.length+added<limit;
+    const autoEligible=validMyanmar&&!sameAsOriginal&&properKind&&confident&&contextValid&&!aliasOf&&!duplicateTranslation&&existing.length+added<limit;
     if(autoEligible){
      try{
       await q(supabase.from('glossary_terms').insert({novel_id:novelId,type:category,original,translation,note:'Auto-added from chapter '+chapterNo,voice:''}).select().single());
@@ -691,7 +696,7 @@ async function addAutoGlossaryForChapter(novelId,chapterNo,source){
       console.warn('Glossary auto-save failed for '+original+':',error);
      }
     }
-    const reason=!validMyanmar?'translation_not_myanmar':sameAsOriginal?'unchanged_original_translation':duplicateTranslation?'possible_duplicate_or_alias':aliasOf?'possible_alias':!properKind?'classification_uncertain':!confident?'low_confidence':existing.length+added>=limit?'glossary_limit':'validation_uncertain';
+    const reason=!validMyanmar?'translation_not_myanmar':sameAsOriginal?'unchanged_original_translation':duplicateTranslation?'possible_duplicate_or_alias':aliasOf?'possible_alias':!contextValid?'context_unverified':!properKind?'classification_uncertain':!confident?'low_confidence':existing.length+added>=limit?'glossary_limit':'validation_uncertain';
     const metadata={chapterNo,reason,kind,confidence,context,aliasOf,sourceLanguage:sourceLanguageName(source),createdAt:new Date().toISOString()};
     try{
      await q(supabase.from('glossary_terms').insert({novel_id:novelId,type:category,original,translation,note:GLOSSARY_REVIEW_PREFIX+JSON.stringify(metadata),voice:''}).select().single());
