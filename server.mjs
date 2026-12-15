@@ -333,9 +333,9 @@ ${source}`}
 const GLOSSARY_REVIEW_PREFIX='__GLOSSARY_REVIEW__:';
 function isMyanmarGlossaryText(value){
  const text=String(value||'').trim();
- if(!/[\\p{Script=Myanmar}]/u.test(text))return false;
- const letters=[...text.matchAll(/\\p{L}/gu)].map(x=>x[0]);
- return letters.length>0&&letters.every(ch=>/\\p{Script=Myanmar}/u.test(ch));
+ if(!/[\p{Script=Myanmar}]/u.test(text))return false;
+ const letters=[...text.matchAll(/\p{L}/gu)].map(x=>x[0]);
+ return letters.length>0&&letters.every(ch=>/\p{Script=Myanmar}/u.test(ch));
 }
 function parseGlossaryReviewNote(note){
  const raw=String(note||'');
@@ -624,15 +624,15 @@ app.post('/api/translate',async(req,res)=>{try{
 function parseGlossaryJson(text){const raw=String(text||'').trim().replace(/^\uFEFF/,'').replace(/^\`\`\`(?:json)?\s*/i,'').replace(/\s*\`\`\`$/,'').trim();try{return JSON.parse(raw)}catch(firstError){const start=raw.indexOf('{');if(start<0)throw firstError;let depth=0,inString=false,escaped=false;for(let i=start;i<raw.length;i++){const ch=raw[i];if(inString){if(escaped)escaped=false;else if(ch==='\\')escaped=true;else if(ch==='"')inString=false;continue}if(ch==='"'){inString=true;continue}if(ch==='{')depth++;else if(ch==='}'&&--depth===0){const candidate=raw.slice(start,i+1);try{return JSON.parse(candidate)}catch{return JSON.parse(candidate.replace(/,\s*([}\]])/g,'$1'))}}}throw firstError}}
 app.post('/api/extract-glossary',async(req,res)=>{try{const {source}=req.body;if(!source?.trim())return res.status(400).json({error:'Source is required'});const r=await runTwoModelTask(primaryAiGlossary,glossaryPrompt(source),'GLOSSARY');let data;try{data=parseGlossaryJson(r.text)}catch{throw new Error('Glossary AI returned invalid JSON. Please try again.')}if(!validateGlossaryObject(data))throw new Error('Glossary AI returned an invalid format.');data=filterExtractedGlossaryToSource(data,source);res.json({glossary:data,model:r.model,sourceChars:countChars(source)})}catch(e){fail(res,e)}});
 
-function normalizeGlossaryKey(value){return String(value||'').normalize('NFKC').replace(/[“”"'’]/g,'').replace(/\\s+/g,' ').trim().toLowerCase()}
+function normalizeGlossaryKey(value){return String(value||'').normalize('NFKC').replace(/[“”"'’]/g,'').replace(/\s+/g,' ').trim().toLowerCase()}
 function filterExtractedGlossaryToSource(data,source){
- const haystack=String(source||'').normalize('NFKC').replace(/\\s+/g,' ');
+ const haystack=String(source||'').normalize('NFKC').replace(/\s+/g,' ');
  const out={};
  for(const category of ['characters','items','organizations','locations','skills','other']){
   out[category]=(data?.[category]||[]).filter(x=>{
    const original=String(x?.original||'').trim(),suggested=String(x?.suggested||'').trim();
    if(!original||!suggested)return false;
-   const needle=original.normalize('NFKC').replace(/\\s+/g,' ');
+   const needle=original.normalize('NFKC').replace(/\s+/g,' ');
    return !!needle&&haystack.includes(needle);
   });
  }
@@ -665,8 +665,8 @@ async function addAutoGlossaryForChapter(novelId,chapterNo,source){
   data=filterExtractedGlossaryToSource(data,source);
   for(const category of ['characters','items','organizations','locations','skills','other']){
    for(const candidate of data[category]||[]){
-    const original=String(candidate?.original||'').replace(/\\s+/g,' ').trim();
-    const translation=String(candidate?.suggested||'').replace(/\\s+/g,' ').trim();
+    const original=String(candidate?.original||'').replace(/\s+/g,' ').trim();
+    const translation=String(candidate?.suggested||'').replace(/\s+/g,' ').trim();
     if(!original||!translation){skipped++;continue}
     const originalKey=normalizeGlossaryKey(original),translationKey=normalizeGlossaryKey(translation);
     if(!originalKey||!translationKey||seenOriginal.has(originalKey)){skipped++;continue}
