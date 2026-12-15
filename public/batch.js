@@ -69,7 +69,7 @@
     }
     $('batchStatus').textContent=autoStyleNotice||`Starting batch • ${chapters.length} chapters${skippedMissing.length?` • ${skippedMissing.length} missing skipped`:''}`;
 
-    let completed=0,skipped=skippedMissing.length+skippedNoRaw.length,emptySkipped=0,polishSkipped=0;const skippedReasons=[...skippedMissing.map(n=>`#${n}: chapter not found`),...skippedNoRaw.map(n=>`#${n}: Raw source is empty`)];const polishErrors=[];
+    let completed=0,skipped=skippedMissing.length+skippedNoRaw.length,emptySkipped=0,polishSkipped=0,glossaryAutoSaved=0,glossaryPending=0;const skippedReasons=[...skippedMissing.map(n=>`#${n}: chapter not found`),...skippedNoRaw.map(n=>`#${n}: Raw source is empty`)];const polishErrors=[],glossaryErrors=[];
     try{
       for(let i=0;i<chapters.length;i++){
         const meta=chapters[i];const label=`Chapter ${meta.number} (${i+1}/${chapters.length})`;
@@ -94,8 +94,18 @@
         $('source').value=cleanedSource;
         updateStats();
         $('batchStatus').textContent=label+' • Auto Glossary extraction / database add...';
-        const glossaryResult=await runUntilSuccess(label,'Auto Glossary',()=>api('/api/auto-glossary',{method:'POST',body:JSON.stringify({novelId:currentNovel.id,chapterNo:Number(e.number),source:cleanedSource})}));
-        $('batchStatus').textContent=label+' • Glossary +'+Number(glossaryResult.added||0)+' ('+Number(glossaryResult.total||0)+'/'+Number(glossaryResult.limit||70)+')';
+        let glossaryResult={added:0,pending:0,errors:[]};
+        try{
+          glossaryResult=await api('/api/auto-glossary',{method:'POST',body:JSON.stringify({novelId:currentNovel.id,chapterNo:Number(e.number),source:cleanedSource})});
+          glossaryAutoSaved+=Number(glossaryResult.added||0);glossaryPending+=Number(glossaryResult.pending||0);
+          for(const issue of glossaryResult.errors||[])glossaryErrors.push('#'+e.number+': '+issue);
+          $('batchStatus').textContent=label+' • Glossary auto-save '+Number(glossaryResult.added||0)+' • review '+Number(glossaryResult.pending||0);
+          if(typeof window.refreshGlossaryReview==='function')window.refreshGlossaryReview().catch(()=>{});
+        }catch(glossaryError){
+          const issue='#'+e.number+': '+String(glossaryError?.message||glossaryError);
+          glossaryErrors.push(issue);console.warn(label+' • non-blocking Glossary error:',glossaryError);
+          $('batchStatus').textContent=label+' • Glossary unavailable • continuing translation';
+        }
         $('batchStatus').textContent=`${label} • Phase 1 Translate (complete chapter)...`;
         let p1;
         try{p1=await translateUntilNonEmpty(label,e,provider)}catch(translateError){
@@ -148,7 +158,7 @@
         }
       }
       await loadEpisodeSummary().catch(()=>{});
-      const summary=`Batch complete • ${completed}/${chapters.length} saved${skipped?` • ${skipped} skipped`:''}${polishSkipped?` • ${polishSkipped} Pass 2 skipped`:''}`;$('batchStatus').textContent=summary;const detail=[...skippedReasons.slice(0,10),...polishErrors.slice(0,5)];setStatus(detail.length?`${summary}\n${detail.join(' | ')}`:summary,true);saveNotice(summary);notify('Batch completed ✓',`${summary}.`,'batch-complete');
+      const summary=`Batch complete • ${completed}/${chapters.length} saved${skipped?` • ${skipped} skipped`:''}${polishSkipped?` • ${polishSkipped} Pass 2 skipped`:''} • Glossary auto-saved ${glossaryAutoSaved} • review pending ${glossaryPending}${glossaryErrors.length?` • Glossary warnings ${glossaryErrors.length}`:''}`;$('batchStatus').textContent=summary;const detail=[...skippedReasons.slice(0,10),...polishErrors.slice(0,5),...glossaryErrors.slice(0,10)];if(typeof window.refreshGlossaryReview==='function')await window.refreshGlossaryReview().catch(()=>{});setStatus(detail.length?`${summary}\n${detail.join(' | ')}`:summary,true);saveNotice(summary);notify('Batch completed ✓',`${summary}.`,'batch-complete');
     }catch(e){$('batchStatus').textContent=`Batch stopped • ${completed}/${chapters.length} saved • ${skipped} skipped`;setStatus(e.message||'Batch stopped.',false)}finally{runButtons.forEach(button=>button.disabled=false)}
   }
   $('batchBtn').onclick=()=>runBatch(false).catch(e=>{$('batchStatus').textContent='Batch stopped.';setStatus(e.message||'Batch stopped.',false);$('batchBtn').disabled=false});
