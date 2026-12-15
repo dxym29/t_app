@@ -120,11 +120,20 @@ RULES:
 - Return at most 90 candidates, prioritizing recurring and story-critical named entities.
 - The suggested field must always be natural Myanmar text in Myanmar script, translated or transliterated DIRECTLY from the original source term. Never provide English explanations, pinyin, or Chinese-to-English glosses. Never include terms absent from SOURCE.
 - For every person / character name and place name, preserve the entity identity: transliterate the name phonetically into Myanmar script; NEVER translate the dictionary meaning of a personal name into Burmese words. If a name has an attached epithet/title, keep the name transliterated and translate the title separately only when it is clearly a title.
-- Use kind=proper_name for personal names, place names, organization names, and uniquely named entities whose identity must be preserved. Use kind=named_term only for a genuinely named spell, skill, item, event, realm, or technique whose meaning should be rendered naturally in Myanmar. Use kind=uncertain when context does not establish this.
+- Classify EVERY candidate with four separate fields: entityType, translationStrategy, identitySensitive, and classificationReason.
+- entityType must be one of: person, place, organization, named_skill, named_spell, named_item, named_technique, named_realm, named_event, named_creature, title_or_epithet, generic, uncertain.
+- translationStrategy must be one of: transliterate, semantic, hybrid, preserve_original, exclude, uncertain.
+- identitySensitive must be a JSON boolean. Set true for people, places, organizations, unique named creatures/entities and identity-bearing proper names; false for generic descriptive concepts.
+- PERSON / CHARACTER / PLACE / ORGANIZATION names: entityType person/place/organization, identitySensitive=true, translationStrategy=transliterate. Never translate a personal name's dictionary meaning.
+- Named skills/spells/items/techniques/realms/events: use semantic only when the phrase is genuinely the established name of a concept and its meaning is intended to be translated; use hybrid when a stable name component must be retained and the descriptive component translated. If it is an identity-bearing named entity, use transliterate or hybrid as context requires.
+- Titles and epithets attached to a person's name must be separated: classify the person's name as person/transliterate; classify the detachable title separately as title_or_epithet/semantic or hybrid only when context confirms it is a title.
+- Ordinary words, generic ranks, descriptive phrases, and incidental vocabulary: entityType=generic, translationStrategy=exclude, kind=generic. Do NOT add these to the glossary.
+- When uncertain whether a phrase is a name or merely descriptive, use entityType=uncertain, translationStrategy=uncertain, kind=uncertain. Do not guess.
+- kind must agree: proper_name for identity-bearing names; named_term for truly named concepts; generic for ordinary vocabulary; uncertain when unresolved.
 - The context field must be a short, exact excerpt copied verbatim from SOURCE that contains the original term. Never invent or paraphrase the context excerpt.
 - Do not translate the story or summarize the chapter.
 - Return exactly one valid JSON object, no Markdown or commentary.
-- Each entry must contain string fields "original", "suggested", "kind", "context", "aliasOf", and numeric "confidence" from 0 to 1. kind must be one of proper_name, named_term, generic, or uncertain. Identify whether each candidate is a true proper name / uniquely named term; do not classify ordinary words or literal descriptions as proper names. For personal and place names, preserve identity and transliterate into Myanmar script rather than translating their dictionary meaning. For named spells/skills/items, translate the concept naturally only when it is genuinely a named term. Never turn "Nightmare Spell" into a literal phrase just because its words have meanings unless the story uses it as a descriptive phrase. Use empty arrays when none.
+- Each entry must contain: string fields "original", "suggested", "kind", "entityType", "translationStrategy", "classificationReason", "context", "aliasOf"; boolean "identitySensitive"; numeric "confidence" from 0 to 1. Use the exact allowed values defined above. Ensure entityType, translationStrategy, identitySensitive, and kind are mutually consistent. Never promote a generic descriptive phrase into a named entity. Use empty arrays when none.
 
 JSON SHAPE:
 {
@@ -414,6 +423,24 @@ function filterExtractedGlossaryToSource(data,source){
  }
  return out;
 }
+function normalizeGlossaryClassification(candidate){
+ const entityType=String(candidate?.entityType||candidate?.entity_type||'uncertain').toLowerCase().replace(/[ -]+/g,'_');
+ const translationStrategy=String(candidate?.translationStrategy||candidate?.translation_strategy||'uncertain').toLowerCase().replace(/[ -]+/g,'_');
+ const kind=String(candidate?.kind||candidate?.entityKind||'uncertain').toLowerCase().replace(/[ -]+/g,'_');
+ const identitySensitive=candidate?.identitySensitive===true||candidate?.identity_sensitive===true;
+ const validTypes=['person','place','organization','named_skill','named_spell','named_item','named_technique','named_realm','named_event','named_creature','title_or_epithet','generic','uncertain'];
+ const validStrategies=['transliterate','semantic','hybrid','preserve_original','exclude','uncertain'];
+ const personLike=['person','place','organization'];
+ const conceptLike=['named_skill','named_spell','named_item','named_technique','named_realm','named_event'];
+ let consistent=validTypes.includes(entityType)&&validStrategies.includes(translationStrategy);
+ if(personLike.includes(entityType))consistent=consistent&&identitySensitive&&translationStrategy==='transliterate'&&kind==='proper_name';
+ if(entityType==='named_creature')consistent=consistent&&identitySensitive&&['transliterate','hybrid'].includes(translationStrategy)&&kind==='proper_name';
+ if(conceptLike.includes(entityType))consistent=consistent&&['semantic','hybrid','transliterate','preserve_original'].includes(translationStrategy)&&kind==='named_term';
+ if(entityType==='title_or_epithet')consistent=consistent&&!identitySensitive&&['semantic','hybrid'].includes(translationStrategy)&&kind==='named_term';
+ if(entityType==='generic')consistent=consistent&&!identitySensitive&&translationStrategy==='exclude'&&kind==='generic';
+ if(entityType==='uncertain')consistent=consistent&&translationStrategy==='uncertain'&&kind==='uncertain';
+ return {entityType,translationStrategy,identitySensitive,kind,consistent};
+}
 function glossaryLimitForChapter(chapterNo){const n=Math.max(1,Number(chapterNo)||1);if(n<=100)return 90;if(n<=200)return 165;return 210}
 async function addAutoGlossaryForChapter(novelId,chapterNo,source){
  const allRows=await q(supabase.from('glossary_terms').select('id,type,original,translation,note').eq('novel_id',novelId).order('created_at'));
@@ -446,8 +473,10 @@ async function addAutoGlossaryForChapter(novelId,chapterNo,source){
     if(!original||!translation){skipped++;continue}
     const originalKey=normalizeGlossaryKey(original),translationKey=normalizeGlossaryKey(translation);
     if(!originalKey||!translationKey||seenOriginal.has(originalKey)){skipped++;continue}
-    const kind=String(candidate?.kind||candidate?.entityKind||'unknown').toLowerCase().replace(/[ -]+/g,'_');
+    const classification=normalizeGlossaryClassification(candidate);
+    const {kind,entityType,translationStrategy,identitySensitive}=classification;
     const confidence=Math.max(0,Math.min(1,Number(candidate?.confidence)||0));
+    const classificationReason=String(candidate?.classificationReason||candidate?.classification_reason||'').trim().slice(0,240);
     const context=String(candidate?.context||'').trim().slice(0,500);
     const sourceForContext=String(source||'').normalize('NFKC').replace(/\s+/g,' ').toLowerCase();
     const contextForCheck=context.normalize('NFKC').replace(/\s+/g,' ').toLowerCase();
@@ -457,9 +486,9 @@ async function addAutoGlossaryForChapter(novelId,chapterNo,source){
     const validMyanmar=isMyanmarGlossaryText(translation);
     const sameAsOriginal=normalizeGlossaryKey(original)===translationKey;
     const duplicateTranslation=seenTranslation.has(translationKey);
-    const properKind=['proper_name','named_term','proper_named_term'].includes(kind);
+    const validStrategy=classification.consistent&&((['person','place','organization','named_creature'].includes(entityType)&&translationStrategy==='transliterate')||(['named_skill','named_spell','named_item','named_technique','named_realm','named_event'].includes(entityType)&&['semantic','hybrid','transliterate','preserve_original'].includes(translationStrategy))||(['title_or_epithet'].includes(entityType)&&['semantic','hybrid'].includes(translationStrategy));
     const confident=confidence>=0.88;
-    const autoEligible=validMyanmar&&!sameAsOriginal&&properKind&&confident&&contextValid&&!aliasOf&&!duplicateTranslation&&existing.length+added<limit;
+    const autoEligible=validMyanmar&&!sameAsOriginal&&validStrategy&&confident&&contextValid&&!aliasOf&&!duplicateTranslation&&existing.length+added<limit;
     if(autoEligible){
      try{
       await q(supabase.from('glossary_terms').insert({novel_id:novelId,type:category,original,translation,note:'Auto-added from chapter '+chapterNo,voice:''}).select().single());
@@ -469,8 +498,8 @@ async function addAutoGlossaryForChapter(novelId,chapterNo,source){
       console.warn('Glossary auto-save failed for '+original+':',error);
      }
     }
-    const reason=!validMyanmar?'translation_not_myanmar':sameAsOriginal?'unchanged_original_translation':duplicateTranslation?'possible_duplicate_or_alias':aliasOf?'possible_alias':!contextValid?'context_unverified':!properKind?'classification_uncertain':!confident?'low_confidence':existing.length+added>=limit?'glossary_limit':'validation_uncertain';
-    const metadata={chapterNo,reason,kind,confidence,context,aliasOf,sourceLanguage:sourceLanguageName(source),createdAt:new Date().toISOString()};
+    const reason=!validMyanmar?'translation_not_myanmar':sameAsOriginal?'unchanged_original_translation':duplicateTranslation?'possible_duplicate_or_alias':aliasOf?'possible_alias':!contextValid?'context_unverified':!classification.consistent?'classification_conflict':!validStrategy?'strategy_requires_review':!confident?'low_confidence':existing.length+added>=limit?'glossary_limit':'validation_uncertain';
+    const metadata={chapterNo,reason,kind,entityType,translationStrategy,identitySensitive,classificationReason,classificationConsistent:classification.consistent,confidence,context,aliasOf,sourceLanguage:sourceLanguageName(source),createdAt:new Date().toISOString()};
     try{
      await q(supabase.from('glossary_terms').insert({novel_id:novelId,type:category,original,translation,note:GLOSSARY_REVIEW_PREFIX+JSON.stringify(metadata),voice:''}).select().single());
      seenOriginal.add(originalKey);pending++;
