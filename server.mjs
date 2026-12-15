@@ -225,7 +225,7 @@ RULES:
 - The suggested field must always be natural Myanmar text in Myanmar script, translated or transliterated DIRECTLY from the original source term. Never provide English explanations, pinyin, or Chinese-to-English glosses. Never include terms absent from SOURCE.
 - Do not translate the story or summarize the chapter.
 - Return exactly one valid JSON object, no Markdown or commentary.
-- Each entry contains only string fields "original" and "suggested". Use empty arrays when none.
+- Each entry must contain string fields "original", "suggested", "kind", "context", "aliasOf", and numeric "confidence" from 0 to 1. kind must be one of proper_name, named_term, generic, or uncertain. Identify whether each candidate is a true proper name / uniquely named term; do not classify ordinary words or literal descriptions as proper names. For personal and place names, preserve identity and transliterate into Myanmar script rather than translating their dictionary meaning. For named spells/skills/items, translate the concept naturally only when it is genuinely a named term. Never turn "Nightmare Spell" into a literal phrase just because its words have meanings unless the story uses it as a descriptive phrase. Use empty arrays when none.
 
 JSON SHAPE:
 {
@@ -329,7 +329,21 @@ Return ONLY the polished Myanmar text. No preface, labels, notes, or explanation
 INPUT:
 ${source}`}
 
-async function getGlossary(novelId){const rows=await q(supabase.from('glossary_terms').select('*').eq('novel_id',novelId).order('created_at'));const g={characters:[],items:[],locations:[],organizations:[],skills:[],other:[]};for(const r of rows)(g[r.type]??g.other).push(r);return g}
+
+const GLOSSARY_REVIEW_PREFIX='__GLOSSARY_REVIEW__:';
+function isMyanmarGlossaryText(value){
+ const text=String(value||'').trim();
+ if(!/[\\p{Script=Myanmar}]/u.test(text))return false;
+ const letters=[...text.matchAll(/\\p{L}/gu)].map(x=>x[0]);
+ return letters.length>0&&letters.every(ch=>/\\p{Script=Myanmar}/u.test(ch));
+}
+function parseGlossaryReviewNote(note){
+ const raw=String(note||'');
+ if(!raw.startsWith(GLOSSARY_REVIEW_PREFIX))return null;
+ try{return JSON.parse(raw.slice(GLOSSARY_REVIEW_PREFIX.length))}catch{return {reason:'Review metadata could not be parsed.'}}
+}
+
+async function getGlossary(novelId){const rows=await q(supabase.from('glossary_terms').select('*').eq('novel_id',novelId).order('created_at'));const g={characters:[],items:[],locations:[],organizations:[],skills:[],other:[]};for(const r of rows){if(String(r.note||'').startsWith(GLOSSARY_REVIEW_PREFIX))continue;(g[r.type]??g.other).push(r)}return g}
 function validateGlossaryObject(x){return x&&typeof x==='object'&&['characters','items','organizations','locations','skills','other'].every(k=>Array.isArray(x[k]))}
 function validateLockedOutput(text,locks,expectedCounts){for(const x of locks){const expected=expectedCounts.get(x.token);if(expected===undefined)continue;const actual=countToken(text,x.token);if(actual!==expected)return false}return true}
 function maskExactTerms(text,terms=[]){
@@ -609,48 +623,114 @@ app.post('/api/translate',async(req,res)=>{try{
 }catch(e){fail(res,e)}});
 function parseGlossaryJson(text){const raw=String(text||'').trim().replace(/^\uFEFF/,'').replace(/^\`\`\`(?:json)?\s*/i,'').replace(/\s*\`\`\`$/,'').trim();try{return JSON.parse(raw)}catch(firstError){const start=raw.indexOf('{');if(start<0)throw firstError;let depth=0,inString=false,escaped=false;for(let i=start;i<raw.length;i++){const ch=raw[i];if(inString){if(escaped)escaped=false;else if(ch==='\\')escaped=true;else if(ch==='"')inString=false;continue}if(ch==='"'){inString=true;continue}if(ch==='{')depth++;else if(ch==='}'&&--depth===0){const candidate=raw.slice(start,i+1);try{return JSON.parse(candidate)}catch{return JSON.parse(candidate.replace(/,\s*([}\]])/g,'$1'))}}}throw firstError}}
 app.post('/api/extract-glossary',async(req,res)=>{try{const {source}=req.body;if(!source?.trim())return res.status(400).json({error:'Source is required'});const r=await runTwoModelTask(primaryAiGlossary,glossaryPrompt(source),'GLOSSARY');let data;try{data=parseGlossaryJson(r.text)}catch{throw new Error('Glossary AI returned invalid JSON. Please try again.')}if(!validateGlossaryObject(data))throw new Error('Glossary AI returned an invalid format.');data=filterExtractedGlossaryToSource(data,source);res.json({glossary:data,model:r.model,sourceChars:countChars(source)})}catch(e){fail(res,e)}});
-function normalizeGlossaryKey(value){return String(value||'').normalize('NFKC').replace(/[“”"'’]/g,'').replace(/\s+/g,' ').trim().toLowerCase()}
-function filterExtractedGlossaryToSource(data,source){const haystack=String(source||'').normalize('NFKC').replace(/\s+/g,' ');const out={};for(const category of ['characters','items','organizations','locations','skills','other']){out[category]=(data?.[category]||[]).filter(x=>{const original=String(x?.original||'').trim(),suggested=String(x?.suggested||'').trim();if(!original||!suggested)return false;const needle=original.normalize('NFKC').replace(/\s+/g,' ');return !!needle&&haystack.includes(needle)&&/[\u1000-\u109f]/.test(suggested)})}return out}
+
+function normalizeGlossaryKey(value){return String(value||'').normalize('NFKC').replace(/[“”"'’]/g,'').replace(/\\s+/g,' ').trim().toLowerCase()}
+function filterExtractedGlossaryToSource(data,source){
+ const haystack=String(source||'').normalize('NFKC').replace(/\\s+/g,' ');
+ const out={};
+ for(const category of ['characters','items','organizations','locations','skills','other']){
+  out[category]=(data?.[category]||[]).filter(x=>{
+   const original=String(x?.original||'').trim(),suggested=String(x?.suggested||'').trim();
+   if(!original||!suggested)return false;
+   const needle=original.normalize('NFKC').replace(/\\s+/g,' ');
+   return !!needle&&haystack.includes(needle);
+  });
+ }
+ return out;
+}
 function glossaryLimitForChapter(chapterNo){const n=Math.max(1,Number(chapterNo)||1);if(n<=100)return 90;if(n<=200)return 165;return 210}
 async function addAutoGlossaryForChapter(novelId,chapterNo,source){
- const existing=await q(supabase.from('glossary_terms').select('id,type,original,translation').eq('novel_id',novelId).order('created_at'));
- const seenOriginal=new Set(existing.map(x=>normalizeGlossaryKey(x.original)).filter(Boolean));
+ const allRows=await q(supabase.from('glossary_terms').select('id,type,original,translation,note').eq('novel_id',novelId).order('created_at'));
+ const existing=allRows.filter(x=>!String(x.note||'').startsWith(GLOSSARY_REVIEW_PREFIX));
+ const seenOriginal=new Set(allRows.map(x=>normalizeGlossaryKey(x.original)).filter(Boolean));
  const seenTranslation=new Set(existing.map(x=>normalizeGlossaryKey(x.translation)).filter(Boolean));
- const limit=glossaryLimitForChapter(chapterNo);let added=0;
+ const limit=glossaryLimitForChapter(chapterNo);let added=0,pending=0,skipped=0;const errors=[];
  const fixed=[{type:'other',original:'dao',translation:'တာအို',note:'Global fixed glossary term'},{type:'other',original:'cultivation',translation:'ကျင့်ကြံခြင်း',note:'Global fixed glossary term'}].filter(item=>String(source||'').toLowerCase().includes(item.original.toLowerCase()));
  for(const item of fixed){
-  const key=normalizeGlossaryKey(item.original),translationKey=normalizeGlossaryKey(item.translation);
-  const old=existing.find(x=>normalizeGlossaryKey(x.original)===key);
-  if(old){
-   if(old.translation!==item.translation)await q(supabase.from('glossary_terms').update({translation:item.translation,note:'Global fixed glossary term'}).eq('id',old.id).eq('novel_id',novelId));
-   seenOriginal.add(key);seenTranslation.add(translationKey);continue;
-  }
-  if(existing.length+added>=limit)break;
-  if(seenTranslation.has(translationKey))continue;
-  await q(supabase.from('glossary_terms').insert({novel_id:novelId,...item,voice:''}).select().single());
-  seenOriginal.add(key);seenTranslation.add(translationKey);added++;
+  try{
+   const key=normalizeGlossaryKey(item.original),translationKey=normalizeGlossaryKey(item.translation);
+   const old=existing.find(x=>normalizeGlossaryKey(x.original)===key);
+   if(old){seenOriginal.add(key);seenTranslation.add(translationKey);continue}
+   if(existing.length+added>=limit||seenTranslation.has(translationKey))continue;
+   await q(supabase.from('glossary_terms').insert({novel_id:novelId,...item,voice:''}).select().single());
+   seenOriginal.add(key);seenTranslation.add(translationKey);added++;
+  }catch(error){errors.push('Fixed term '+item.original+': '+String(error?.message||error));console.warn('Glossary fixed-term save failed:',error)}
  }
- if(existing.length+added>=limit)return {added,total:existing.length+added,limit,stoppedAtLimit:true};
- const r=await runTwoModelTask(primaryAiGlossary,glossaryPrompt(source),'GLOSSARY_AUTO');
- let data;try{data=parseGlossaryJson(r.text)}catch{throw new Error('Automatic glossary extraction returned invalid JSON.')}
- if(!validateGlossaryObject(data))throw new Error('Automatic glossary extraction returned an invalid format.');
+ let model='';
+ try{
+  const r=await runTwoModelTask(primaryAiGlossary,glossaryPrompt(source),'GLOSSARY_AUTO');
+  model=r.model;
+  let data=parseGlossaryJson(r.text);
+  if(!validateGlossaryObject(data))throw new Error('Automatic glossary extraction returned an invalid format.');
   data=filterExtractedGlossaryToSource(data,source);
   for(const category of ['characters','items','organizations','locations','skills','other']){
-  for(const candidate of data[category]||[]){
-   if(existing.length+added>=limit)break;
-   const original=String(candidate?.original||'').replace(/\s+/g,' ').trim();
-   const translation=String(candidate?.suggested||'').replace(/\s+/g,' ').trim();
-   if(!original||!translation)continue;
-   const originalKey=normalizeGlossaryKey(original),translationKey=normalizeGlossaryKey(translation);
-   if(!originalKey||!translationKey||seenOriginal.has(originalKey)||seenTranslation.has(translationKey))continue;
-   await q(supabase.from('glossary_terms').insert({novel_id:novelId,type:category,original,translation,note:'Auto-added from chapter '+chapterNo,voice:''}).select().single());
-   seenOriginal.add(originalKey);seenTranslation.add(translationKey);added++;
+   for(const candidate of data[category]||[]){
+    const original=String(candidate?.original||'').replace(/\\s+/g,' ').trim();
+    const translation=String(candidate?.suggested||'').replace(/\\s+/g,' ').trim();
+    if(!original||!translation){skipped++;continue}
+    const originalKey=normalizeGlossaryKey(original),translationKey=normalizeGlossaryKey(translation);
+    if(!originalKey||!translationKey||seenOriginal.has(originalKey)){skipped++;continue}
+    const kind=String(candidate?.kind||candidate?.entityKind||'unknown').toLowerCase().replace(/[ -]+/g,'_');
+    const confidence=Math.max(0,Math.min(1,Number(candidate?.confidence)||0));
+    const context=String(candidate?.context||'').trim().slice(0,500);
+    const aliasOf=String(candidate?.aliasOf||candidate?.alias_of||'').trim();
+    const validMyanmar=isMyanmarGlossaryText(translation);
+    const sameAsOriginal=normalizeGlossaryKey(original)===translationKey;
+    const duplicateTranslation=seenTranslation.has(translationKey);
+    const properKind=['proper_name','named_term','proper_named_term'].includes(kind);
+    const confident=confidence>=0.88;
+    const autoEligible=validMyanmar&&!sameAsOriginal&&properKind&&confident&&!aliasOf&&!duplicateTranslation&&existing.length+added<limit;
+    if(autoEligible){
+     try{
+      await q(supabase.from('glossary_terms').insert({novel_id:novelId,type:category,original,translation,note:'Auto-added from chapter '+chapterNo,voice:''}).select().single());
+      seenOriginal.add(originalKey);seenTranslation.add(translationKey);added++;continue;
+     }catch(error){
+      errors.push(original+': auto-save failed: '+String(error?.message||error));
+      console.warn('Glossary auto-save failed for '+original+':',error);
+     }
+    }
+    const reason=!validMyanmar?'translation_not_myanmar':sameAsOriginal?'unchanged_original_translation':duplicateTranslation?'possible_duplicate_or_alias':aliasOf?'possible_alias':!properKind?'classification_uncertain':!confident?'low_confidence':existing.length+added>=limit?'glossary_limit':'validation_uncertain';
+    const metadata={chapterNo,reason,kind,confidence,context,aliasOf,sourceLanguage:sourceLanguageName(source),createdAt:new Date().toISOString()};
+    try{
+     await q(supabase.from('glossary_terms').insert({novel_id:novelId,type:category,original,translation,note:GLOSSARY_REVIEW_PREFIX+JSON.stringify(metadata),voice:''}).select().single());
+     seenOriginal.add(originalKey);pending++;
+    }catch(error){errors.push(original+': review-queue save failed: '+String(error?.message||error));console.warn('Glossary review queue save failed for '+original+':',error)}
+   }
   }
-  if(existing.length+added>=limit)break;
+ }catch(error){
+  errors.push('Extraction/validation: '+String(error?.message||error));
+  console.warn('Non-blocking glossary extraction failed for chapter '+chapterNo+':',error);
  }
- return {added,total:existing.length+added,limit,stoppedAtLimit:existing.length+added>=limit,model:r.model};
+ const current=await q(supabase.from('glossary_terms').select('id,note').eq('novel_id',novelId));
+ const activeTotal=current.filter(x=>!String(x.note||'').startsWith(GLOSSARY_REVIEW_PREFIX)).length;
+ const pendingTotal=current.length-activeTotal;
+ return {added,total:activeTotal,limit,pending,pendingTotal,skipped,errors,model,stoppedAtLimit:activeTotal>=limit};
 }
-app.post('/api/auto-glossary',async(req,res)=>{try{const {novelId,chapterNo,source}=req.body;if(!novelId||!source?.trim())return res.status(400).json({error:'Novel and source are required'});const n=Number(chapterNo);if(!Number.isSafeInteger(n)||n<1)return res.status(400).json({error:'A valid chapter number is required.'});res.json({...await addAutoGlossaryForChapter(novelId,n,String(source)),chapterNo:n})}catch(e){fail(res,e)}});
+app.get('/api/glossary-review/:novelId',async(req,res)=>{try{
+ const rows=await q(supabase.from('glossary_terms').select('*').eq('novel_id',req.params.novelId).order('created_at'));
+ const items=rows.filter(x=>String(x.note||'').startsWith(GLOSSARY_REVIEW_PREFIX)).map(x=>({...x,review:parseGlossaryReviewNote(x.note)}));
+ res.json({items,total:items.length});
+}catch(e){fail(res,e)}});
+app.post('/api/glossary-review/:novelId/:id/approve',async(req,res)=>{try{
+ const row=await q(supabase.from('glossary_terms').select('*').eq('id',req.params.id).eq('novel_id',req.params.novelId).single());
+ if(!String(row.note||'').startsWith(GLOSSARY_REVIEW_PREFIX))return res.status(409).json({error:'This glossary item is not pending review.'});
+ const translation=String(req.body?.translation||row.translation||'').trim();
+ if(!isMyanmarGlossaryText(translation))return res.status(400).json({error:'Approve လုပ်ရန် မြန်မာဘာသာဖြင့် ပြင်ဆင်ထားသော Translation လိုအပ်သည်။'});
+ const saved=await q(supabase.from('glossary_terms').update({translation,note:'Reviewed and approved • source chapter '+(parseGlossaryReviewNote(row.note)?.chapterNo||'unknown')}).eq('id',row.id).eq('novel_id',req.params.novelId).select().single());
+ res.json({ok:true,item:saved});
+}catch(e){fail(res,e)}});
+app.delete('/api/glossary-review/:novelId/:id',async(req,res)=>{try{
+ const row=await q(supabase.from('glossary_terms').select('id,note').eq('id',req.params.id).eq('novel_id',req.params.novelId).single());
+ if(!String(row.note||'').startsWith(GLOSSARY_REVIEW_PREFIX))return res.status(409).json({error:'This glossary item is not pending review.'});
+ await q(supabase.from('glossary_terms').delete().eq('id',row.id).eq('novel_id',req.params.novelId));
+ res.json({ok:true});
+}catch(e){fail(res,e)}});
+app.post('/api/auto-glossary',async(req,res)=>{try{
+ const {novelId,chapterNo,source}=req.body;
+ if(!novelId||!source?.trim())return res.status(400).json({error:'Novel and source are required'});
+ const n=Number(chapterNo);if(!Number.isSafeInteger(n)||n<1)return res.status(400).json({error:'A valid chapter number is required.'});
+ res.json({...await addAutoGlossaryForChapter(novelId,n,String(source)),chapterNo:n});
+}catch(e){console.error('Non-blocking auto-glossary route error:',e);res.json({added:0,pending:0,errors:[String(e?.message||e)],chapterNo:Number(req.body?.chapterNo)||null,nonBlockingError:true})}});
 
 app.post('/api/polish',async(req,res)=>{try{
  const {novelId,episodeId,translation}=req.body;
@@ -782,8 +862,8 @@ app.get('/api/export/template/:id',async(req,res)=>{try{
   res.setHeader('X-Workbook-Export-Version','mm-novel-template-v4');
   res.send(Buffer.from(buffer));
 }catch(e){fail(res,e)}});
-async function exportNovel(novelId){const novel=await q(supabase.from('novels').select('*').eq('id',novelId).single());const glossary=await q(supabase.from('glossary_terms').select('*').eq('novel_id',novelId));const episodes=await q(supabase.from('episodes').select('*').eq('novel_id',novelId).order('number'));return {version:2,exportedAt:new Date().toISOString(),novels:[novel],glossary,episodes}}
+async function exportNovel(novelId){const novel=await q(supabase.from('novels').select('*').eq('id',novelId).single());const glossary=(await q(supabase.from('glossary_terms').select('*').eq('novel_id',novelId))).filter(x=>!String(x.note||'').startsWith(GLOSSARY_REVIEW_PREFIX));const episodes=await q(supabase.from('episodes').select('*').eq('novel_id',novelId).order('number'));return {version:2,exportedAt:new Date().toISOString(),novels:[novel],glossary,episodes}}
 app.get('/api/export/novel/:id',async(req,res)=>{try{res.setHeader('Content-Disposition','attachment; filename=novel-backup.json');res.json(await exportNovel(req.params.id))}catch(e){fail(res,e)}});
-app.get('/api/export/all',async(_,res)=>{try{const novels=await q(supabase.from('novels').select('*').order('created_at'));const glossary=await q(supabase.from('glossary_terms').select('*'));const episodes=await q(supabase.from('episodes').select('*').order('novel_id,number'));res.setHeader('Content-Disposition','attachment; filename=webnovel-backup.json');res.json({version:2,exportedAt:new Date().toISOString(),novels,glossary,episodes})}catch(e){fail(res,e)}});
+app.get('/api/export/all',async(_,res)=>{try{const novels=await q(supabase.from('novels').select('*').order('created_at'));const glossary=(await q(supabase.from('glossary_terms').select('*'))).filter(x=>!String(x.note||'').startsWith(GLOSSARY_REVIEW_PREFIX));const episodes=await q(supabase.from('episodes').select('*').order('novel_id,number'));res.setHeader('Content-Disposition','attachment; filename=webnovel-backup.json');res.json({version:2,exportedAt:new Date().toISOString(),novels,glossary,episodes})}catch(e){fail(res,e)}});
 app.post('/api/import',async(req,res)=>{try{const d=req.body;if(!Array.isArray(d.novels))throw new Error('Invalid backup');let ec=0;for(const n of d.novels){const existing=await q(supabase.from('novels').select('id').eq('id',n.id).maybeSingle());if(existing)await q(supabase.from('novels').update({name:n.name,style:n.style||'',updated_at:new Date().toISOString()}).eq('id',n.id));else await q(supabase.from('novels').insert({id:n.id,name:n.name,style:n.style||''}))}if(Array.isArray(d.glossary)&&d.glossary.length)await q(supabase.from('glossary_terms').upsert(d.glossary.map(x=>({id:x.id,novel_id:x.novel_id,type:x.type,original:x.original,translation:x.translation,note:x.note||'',voice:x.voice||''})),{onConflict:'id'}));if(Array.isArray(d.episodes)&&d.episodes.length){await q(supabase.from('episodes').upsert(d.episodes.map(x=>({id:x.id,novel_id:x.novel_id,number:x.number,title:x.title||'',source:x.source||'',translation:x.translation||'',model:x.model||'',status:x.status||'draft',created_at:x.created_at||new Date().toISOString(),updated_at:x.updated_at||new Date().toISOString()})),{onConflict:'id'}));ec=d.episodes.length}res.json({novels:d.novels.length,episodes:ec})}catch(e){fail(res,e)}});
 app.listen(PORT,process.env.HOST||'0.0.0.0',()=>console.log(`Webnovel Translator running on port ${PORT}`));
