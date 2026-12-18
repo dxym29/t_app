@@ -15,3 +15,8 @@
 
 .nsfwBtn{background:#7b2cbf!important;color:#fff!important;border-color:#7b2cbf!important}
 .nsfwBtn:hover{filter:brightness(1.08)}
+
+/* Give pending glossary drafts their own independent scroll box. */
+#glossaryReview,#extractedGlossary{max-height:320px;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;border:1px solid #e1e5e9;border-radius:9px;background:#fbfcfd;padding:8px 10px;}
+#glossaryReview .term{margin:5px 0;}
+@media(max-width:1000px){#glossaryReview,#extractedGlossary{max-height:260px}}
