@@ -24,7 +24,7 @@ const backupAiClients=backupApiKeys.map(apiKey=>new GoogleGenAI({apiKey}));
 const supabase = process.env.DATABASE_MODE === 'sqlite'
  ? createSqliteStore(process.env.SQLITE_DATABASE_PATH)
  : createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SERVICE_ROLE_KEY,{auth:{persistSession:false}});
-const MODELS=['gemini-3.1-flash-lite','gemini-3.5-flash-lite'];
+const MODELS=['gemini-3.1-flash-lite','gemini-3.5-flash-lite','gemini-2.5-flash-lite','gemini-3.5-flash','gemini-3.6-flash','gemini-3.8-flash','gemini-4-hydrogen'];
 const MODEL_TIMEOUT=45000;
 
 function id(){return crypto.randomUUID()}
@@ -54,7 +54,7 @@ async function runTwoModelTask(primaryAi,prompt,tag){
  let lastError;
  for(let keyIndex=0;keyIndex<clients.length;keyIndex++){
   const client=clients[keyIndex];
-  const sequence=[MODELS[0],MODELS[1],MODELS[0],MODELS[1]];
+  const sequence=MODELS;
   let quotaHit=false;
   for(let attempt=0;attempt<sequence.length;attempt++){
    const model=sequence[attempt];
