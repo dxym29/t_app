@@ -159,7 +159,21 @@ async function runLocalHyMt3Task(prompt,tag,jsonMode=false){
   await writeLocalAiDiagnostic('STREAM FAILED tag='+tag+' elapsedMs='+(Date.now()-started)+' receivedChars='+content.length+' error='+JSON.stringify(details));
   throw new Error('Local HY-MT3 stream failed for '+tag+': '+String(streamError?.message||streamError));
  }
- if(!donasync function runTwoModelTask(primaryClient,prompt,tag,options={}){
+ if(!donePayload){
+  const elapsed=Date.now()-started;
+  await writeLocalAiDiagnostic('REQUEST INCOMPLETE tag='+tag+' elapsedMs='+elapsed+' receivedChars='+content.length+' reason=stream-ended-without-done');
+  throw new Error('Local HY-MT3 stream ended before completion for '+tag+' after '+elapsed+' ms.');
+ }
+ if(!content.trim()){
+  const elapsed=Date.now()-started;
+  await writeLocalAiDiagnostic('REQUEST EMPTY tag='+tag+' elapsedMs='+elapsed);
+  throw new Error('Local HY-MT3 returned empty output for '+tag+'.');
+ }
+ const elapsed=Date.now()-started;
+ await writeLocalAiDiagnostic('REQUEST COMPLETE tag='+tag+' elapsedMs='+elapsed+' outputChars='+content.length);
+ return {text:content,model:LOCAL_HYMT3_MODEL,finishReasons:['STOP'],promptFeedback:null,localFallback:true};
+}
+async function runTwoModelTask(primaryClient,prompt,tag,options={}){
  const jsonMode=options.jsonMode??(tag==='GLOSSARY'||tag==='GLOSSARY_AUTO');
  const fallbackOnProhibited=options.fallbackOnProhibited!==false;
  const primaryRecord=primaryClient?allAiClients.find(x=>x.ai===primaryClient.ai):null;
