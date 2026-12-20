@@ -87,7 +87,7 @@ async function runTwoModelTask(primaryClient,prompt,tag){
     console.warn(tag+': '+client.label+' '+model+' failed ('+(attempt+1)+'/'+sequence.length+'; quota='+quota+'): '+String(error?.message||error));
     if(quota){
      quotaHit=true;
-     const retryMatch=String(error?.message||'').match(/retry(?:\\s+after|\\s+in)?\\s*[:=]?\\s*(\\d+(?:\\.\\d+)?)\\s*(s|sec|seconds|m|min|minutes)/i);
+     const retryMatch=String(error?.message||'').match(/retry(?:\s+after|\s+in)?\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(s|sec|seconds|m|min|minutes)/i);
      const retryMs=retryMatch?Number(retryMatch[1])*(/^m|min/i.test(retryMatch[2])?60000:1000):60000;
      quotaCooldownUntil.set(client.apiKey,Date.now()+Math.max(30000,Math.min(retryMs,86400000)));
      break;
