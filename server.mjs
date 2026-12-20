@@ -47,7 +47,9 @@ async function q(promise){const {data,error}=await promise;if(error)throw new Er
 function sleep(ms){return new Promise(r=>setTimeout(r,ms))}
 function isQuotaExceeded(error){
  const message=String(error?.message||error||'');
- return /quota.?exceeded|resource.?exhausted|rate.?limit.?exceeded|requests.?per.?day|requests.?per.?minute|tokens.?per.?minute|429|billing.?not.?enabled/i.test(message);
+ const code=String(error?.code||error?.status||error?.statusCode||error?.response?.status||'');
+ const status=Number(error?.status||error?.statusCode||error?.response?.status||0);
+ return status===429||/RESOURCE_EXHAUSTED|QUOTA_EXCEEDED|RATE_LIMIT/i.test(code)||/quota.?exceeded|resource.?exhausted|rate.?limit.?exceeded|requests.?per.?day|requests.?per.?minute|tokens.?per.?minute|429|billing.?not.?enabled/i.test(message);
 }
 async function generateModel(ai,prompt,model,jsonMode=false){
  const started=Date.now();
