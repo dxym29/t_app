@@ -12,15 +12,29 @@ const PORT=process.env.PORT||3000;
 app.use(express.json({limit:'20mb'}));
 app.use(express.static('public'));
 
-const primaryAiTranslate=new GoogleGenAI({apiKey:process.env.GEMINI_API_KEY});
-const primaryAiGlossary=new GoogleGenAI({apiKey:process.env.GEMINI_GLOSSARY_API_KEY||process.env.GEMINI_API_KEY_2});
-const primaryAiPolish=new GoogleGenAI({apiKey:process.env.GEMINI_POLISH_API_KEY||process.env.GEMINI_API_KEY_3});
-const backupApiKeys=[
- process.env.GEMINI_BACKUP_API_KEY_1||process.env.GEMINI_FALLBACK_API_KEY_1,
- process.env.GEMINI_BACKUP_API_KEY_2||process.env.GEMINI_FALLBACK_API_KEY_2,
- process.env.GEMINI_BACKUP_API_KEY_3||process.env.GEMINI_FALLBACK_API_KEY_3
-].map(x=>String(x||'').trim()).filter(Boolean);
-const backupAiClients=backupApiKeys.map(apiKey=>new GoogleGenAI({apiKey}));
+const apiKeySlots=[
+ {label:'translation-primary',apiKey:process.env.GEMINI_API_KEY},
+ {label:'glossary-primary',apiKey:process.env.GEMINI_GLOSSARY_API_KEY||process.env.GEMINI_API_KEY_2},
+ {label:'polish-primary',apiKey:process.env.GEMINI_POLISH_API_KEY||process.env.GEMINI_API_KEY_3},
+ {label:'backup-1',apiKey:process.env.GEMINI_BACKUP_API_KEY_1||process.env.GEMINI_FALLBACK_API_KEY_1},
+ {label:'backup-2',apiKey:process.env.GEMINI_BACKUP_API_KEY_2||process.env.GEMINI_FALLBACK_API_KEY_2},
+ {label:'backup-3',apiKey:process.env.GEMINI_BACKUP_API_KEY_3||process.env.GEMINI_FALLBACK_API_KEY_3},
+ {label:'backup-4',apiKey:process.env.GEMINI_BACKUP_API_KEY_4||process.env.GEMINI_FALLBACK_API_KEY_4},
+ {label:'backup-5',apiKey:process.env.GEMINI_BACKUP_API_KEY_5||process.env.GEMINI_FALLBACK_API_KEY_5},
+ {label:'backup-6',apiKey:process.env.GEMINI_BACKUP_API_KEY_6||process.env.GEMINI_FALLBACK_API_KEY_6}
+].map(x=>({...x,apiKey:String(x.apiKey||'').trim()})).filter(x=>x.apiKey);
+const apiClientsByKey=new Map();
+function getAiClient(apiKey,label){
+ const key=String(apiKey||'').trim();
+ if(!key)return null;
+ if(!apiClientsByKey.has(key))apiClientsByKey.set(key,{ai:new GoogleGenAI({apiKey:key}),apiKey:key,label});
+ return apiClientsByKey.get(key);
+}
+const primaryAiTranslate=getAiClient(process.env.GEMINI_API_KEY,'translation-primary');
+const primaryAiGlossary=getAiClient(process.env.GEMINI_GLOSSARY_API_KEY||process.env.GEMINI_API_KEY_2,'glossary-primary');
+const primaryAiPolish=getAiClient(process.env.GEMINI_POLISH_API_KEY||process.env.GEMINI_API_KEY_3,'polish-primary');
+const allAiClients=[...new Map(apiKeySlots.map(x=>[x.apiKey,getAiClient(x.apiKey,x.label)]).filter(x=>x[1])).values()];
+const quotaCooldownUntil=new Map();
 const supabase = process.env.DATABASE_MODE === 'sqlite'
  ? createSqliteStore(process.env.SQLITE_DATABASE_PATH)
  : createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SERVICE_ROLE_KEY,{auth:{persistSession:false}});
@@ -48,13 +62,19 @@ async function generateModel(ai,prompt,model,jsonMode=false){
  if(finishReasons.some(x=>['MAX_TOKENS','SAFETY','RECITATION'].includes(String(x).toUpperCase())))throw new Error('Incomplete or blocked model output from '+model+'; finishReason='+finishReasons.join(','));
  return {text,model,finishReasons,promptFeedback};
 }
-async function runTwoModelTask(primaryAi,prompt,tag){
+async function runTwoModelTask(primaryClient,prompt,tag){
  const jsonMode=tag==='GLOSSARY'||tag==='GLOSSARY_AUTO';
- const clients=[{ai:primaryAi,label:'primary'},...backupAiClients.map((ai,index)=>({ai,label:'backup-'+(index+1)}))];
+ const primaryRecord=primaryClient?allAiClients.find(x=>x.ai===primaryClient.ai):null;
+ const orderedClients=[...(primaryRecord?[primaryRecord]:[]),...allAiClients.filter(x=>x!==primaryRecord)];
+ const now=Date.now();
+ const clients=orderedClients.filter(x=>(quotaCooldownUntil.get(x.apiKey)||0)<=now);
  let lastError;
+ if(!clients.length){
+  const failure=new Error(tag+': all '+allAiClients.length+' configured API keys are temporarily quota-limited. Wait for quota reset and retry.');
+  failure.code='QUOTA_EXHAUSTED';throw failure;
+ }
  for(let keyIndex=0;keyIndex<clients.length;keyIndex++){
-  const client=clients[keyIndex];
-  const sequence=MODELS;
+  const client=clients[keyIndex],sequence=MODELS;
   let quotaHit=false;
   for(let attempt=0;attempt<sequence.length;attempt++){
    const model=sequence[attempt];
@@ -64,21 +84,25 @@ async function runTwoModelTask(primaryAi,prompt,tag){
    }catch(error){
     lastError=error;
     const quota=isQuotaExceeded(error);
-    console.warn(tag+': '+client.label+' '+model+' failed ('+(attempt+1)+'/4; quota='+quota+'): '+String(error?.message||error));
-    if(quota){quotaHit=true;break;}
+    console.warn(tag+': '+client.label+' '+model+' failed ('+(attempt+1)+'/'+sequence.length+'; quota='+quota+'): '+String(error?.message||error));
+    if(quota){
+     quotaHit=true;
+     const retryMatch=String(error?.message||'').match(/retry(?:\\s+after|\\s+in)?\\s*[:=]?\\s*(\\d+(?:\\.\\d+)?)\\s*(s|sec|seconds|m|min|minutes)/i);
+     const retryMs=retryMatch?Number(retryMatch[1])*(/^m|min/i.test(retryMatch[2])?60000:1000):60000;
+     quotaCooldownUntil.set(client.apiKey,Date.now()+Math.max(30000,Math.min(retryMs,86400000)));
+     break;
+    }
     if(attempt<sequence.length-1)await sleep(3000);
    }
   }
   if(!quotaHit){
-   const failure=new Error(tag+': '+client.label+' failed all four model attempts without a quota response. '+String(lastError?.message||'Unknown model error.'));
+   const failure=new Error(tag+': '+client.label+' failed all '+sequence.length+' model attempts without a quota response. '+String(lastError?.message||'Unknown model error.'));
    failure.cause=lastError;throw failure;
   }
-  if(keyIndex<clients.length-1){
-   console.warn(tag+': quota exceeded for '+client.label+'; switching automatically to '+clients[keyIndex+1].label+'.');
-   await sleep(3000);
-  }
+  const next=clients.slice(keyIndex+1).find(x=>(quotaCooldownUntil.get(x.apiKey)||0)<=Date.now());
+  if(next){console.warn(tag+': quota exceeded for '+client.label+'; switching to available '+next.label+'.');await sleep(1000);}
  }
- const failure=new Error(tag+': quota exceeded on primary and all '+backupAiClients.length+' configured backup API keys. '+String(lastError?.message||'No API key has remaining quota.'));
+ const failure=new Error(tag+': quota exceeded on all '+clients.length+' available API keys. '+String(lastError?.message||'No API key has remaining quota.'));
  failure.code='QUOTA_EXHAUSTED';failure.cause=lastError;throw failure;
 }
 async function runPolishTask(prompt,tag){return runTwoModelTask(primaryAiPolish,prompt,tag)}
