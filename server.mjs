@@ -25,7 +25,11 @@ const apiKeySlots=[
  {label:'backup-3',apiKey:process.env.GEMINI_BACKUP_API_KEY_3||process.env.GEMINI_FALLBACK_API_KEY_3},
  {label:'backup-4',apiKey:process.env.GEMINI_BACKUP_API_KEY_4||process.env.GEMINI_FALLBACK_API_KEY_4},
  {label:'backup-5',apiKey:process.env.GEMINI_BACKUP_API_KEY_5||process.env.GEMINI_FALLBACK_API_KEY_5},
- {label:'backup-6',apiKey:process.env.GEMINI_BACKUP_API_KEY_6||process.env.GEMINI_FALLBACK_API_KEY_6}
+ {label:'backup-6',apiKey:process.env.GEMINI_BACKUP_API_KEY_6||process.env.GEMINI_FALLBACK_API_KEY_6},
+ {label:'backup-7',apiKey:process.env.GEMINI_BACKUP_API_KEY_7||process.env.GEMINI_FALLBACK_API_KEY_7},
+ {label:'backup-8',apiKey:process.env.GEMINI_BACKUP_API_KEY_8||process.env.GEMINI_FALLBACK_API_KEY_8},
+ {label:'backup-9',apiKey:process.env.GEMINI_BACKUP_API_KEY_9||process.env.GEMINI_FALLBACK_API_KEY_9},
+ {label:'backup-10',apiKey:process.env.GEMINI_BACKUP_API_KEY_10||process.env.GEMINI_FALLBACK_API_KEY_10}
 ].map(x=>({...x,apiKey:String(x.apiKey||'').trim()})).filter(x=>x.apiKey);
 const apiClientsByKey=new Map();
 function getAiClient(apiKey,label){
