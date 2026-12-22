@@ -97,6 +97,8 @@ if (!app.requestSingleInstanceLock()) {
         throw new Error('Gemini API settings မတွေ့ပါ။ %APPDATA%\\Webnovel Translator\\.env ဖိုင်ထဲမှာ GEMINI_API_KEY ကို ဖြည့်ပေးပါ။');
       }
 
+      await writeStartupLog('Loading Gemini safety and usage monitor.');
+      await import('../gemini-safety.mjs');
       await writeStartupLog('Starting local backend.');
       await import('../boot.optimized.mjs');
       let ready = false;
