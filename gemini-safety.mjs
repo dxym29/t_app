@@ -27,7 +27,8 @@ function getRequestIdentity(url,init){
   let model='unknown',apiKey='';
   try{
     const parsed=new URL(String(url||''));
-    const match=parsed.pathname.match(/\\/models\\/([^/:]+):generateContent/i);
+    const modelPart=parsed.pathname.split('/models/')[1];
+    if(modelPart)model=decodeURIComponent(modelPart.split(':generateContent')[0]);
     if(match)model=decodeURIComponent(match[1]);
     apiKey=parsed.searchParams.get('key')||'';
   }catch{}
