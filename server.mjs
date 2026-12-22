@@ -514,9 +514,59 @@ app.post('/api/69shuba/page',async(req,res)=>{try{const ok=set69shubaPage(req.bo
 app.post('/api/fetch-chapter',async(req,res)=>{try{const {url}=req.body;if(!url?.trim())return res.status(400).json({error:'Chapter URL is required'});const result=await fetchNovelPingChapter(url.trim());res.json(result)}catch(e){if(e?.code==='VERIFICATION_REQUIRED')return res.json({needsVerification:true,verifyUrl:e.verifyUrl||req.body?.url});fail(res,e)}});
 
 
-function rawCleanPrompt(raw){return "You are a careful web-novel text extractor.\nRemove only clearly identifiable website navigation, advertisements, page controls, URLs, scripts, repeated headers/footers, and recommendation links. Preserve the complete story in its original language, wording, paragraph order, names, dialogue, notes, and ending. Do not translate, summarize, paraphrase, polish, correct grammar, or invent text. If unsure whether text is story content, preserve it. Return only the cleaned chapter text.\n\nRAW TEXT:\n"+String(raw||'')}
-async function cleanFetchedRawText(raw){const r=await runTwoModelTask(primaryAiGlossary,rawCleanPrompt(raw),'RAW_CLEAN');const text=String(r.text||'').trim();if(!text)throw new Error('Raw cleaning AI returned empty output.');return text}
-app.post('/api/clean-chapter',async(req,res)=>{try{const {source}=req.body;if(!String(source||'').trim())return res.status(400).json({error:'Source text is required'});const cleanedSource=await cleanFetchedRawText(String(source));res.json({source:cleanedSource,sourceChars:countChars(cleanedSource),rawSourceChars:countChars(String(source)),cleaned:true})}catch(e){fail(res,e)}});
+function decodeRawHtmlEntities(value){
+ return String(value||'').replace(/&nbsp;|&#160;/gi,' ').replace(/&amp;/gi,'&').replace(/&lt;/gi,'<').replace(/&gt;/gi,'>').replace(/&quot;/gi,'"').replace(/&#39;|&apos;/gi,"'").replace(/&#(\d+);/g,(_,n)=>{const code=Number(n);return Number.isFinite(code)&&code>=0&&code<=0x10FFFF?String.fromCodePoint(code):''}).replace(/&#x([0-9a-f]+);/gi,(_,n)=>{const code=parseInt(n,16);return Number.isFinite(code)&&code>=0&&code<=0x10FFFF?String.fromCodePoint(code):''});
+}
+function cleanFetchedRawText(raw){
+ const original=String(raw||'').replace(/^\uFEFF/,'');
+ if(!original.trim())return {source:'',removedLines:0,method:'local-rules-v1'};
+ let text=original
+  .replace(/<!--[\s\S]*?-->/g,'\n')
+  .replace(/<(script|style|noscript|iframe)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,'\n')
+  .replace(/<br\s*\/?>/gi,'\n')
+  .replace(/<\/(?:p|div|section|article|li|h[1-6]|tr)\s*>/gi,'\n')
+  .replace(/<(?:p|div|section|article|li|h[1-6]|tr)\b[^>]*>/gi,'\n')
+  .replace(/<[^>]{1,500}>/g,' ')
+  .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g,'')
+  .replace(/[\u200B-\u200D\u2060\uFEFF]/g,'')
+  .replace(/\r\n?/g,'\n');
+ text=decodeRawHtmlEntities(text);
+ const lines=text.split('\n'),kept=[];
+ const exactNoise=/^(?:上一章|下一章|上章|下章|目录|章节目录|返回目录|返回书架|加入书签|收藏本书|加入收藏|投推荐票|推荐票|月票|打赏|举报|章节报错|字体大小|调整字体|夜间模式|白天模式|电脑版|手机版|手机阅读|下载本书|展开全文|收起全文|相关推荐|猜你喜欢|热门推荐|推荐阅读|相关小说|登录|注册|首页|书架|搜索|导航|更多)$/i;
+ const obviousNoise=[
+  /^https?:\/\/\S+$/i,/^(?:www\.)[a-z0-9.-]+\.[a-z]{2,}(?:\/\S*)?$/i,
+  /^(?:javascript:|data:text\/html)/i,/^(?:上一章|下一章|返回目录|章节目录)\s*(?:[|｜·>»/]\s*)?(?:上一章|下一章|返回目录|章节目录)?$/i,
+  /^(?:请记住本书首发域名|本书首发.*(?:域名|网址)|最新网址[:：]|本站网址[:：])/i,
+  /^(?:点击(?:此处|这里)?(?:下载|阅读|进入)|下载(?:APP|客户端|本书)|关注微信公众号|微信搜索公众号|手机用户请.*(?:阅读|收藏)|广告(?:内容)?[:：]?)/i,
+  /^(?:推荐.*(?:小说|阅读)|热门.*(?:小说|推荐)|猜你喜欢|相关推荐|相关作品|更多精彩内容)/i,
+  /^(?:版权所有|Copyright\s*[©(]|All rights reserved)/i,
+  /^(?:var\s+\w+\s*=|function\s*\(|document\.|window\.|<\?php|\/\*|<\/?(?:script|style)\b)/i
+ ];
+ for(const rawLine of lines){
+  const line=rawLine.replace(/[ \t]+/g,' ').trim();
+  if(!line){if(kept.length&&kept[kept.length-1]!=='')kept.push('');continue;}
+  if(exactNoise.test(line)||obviousNoise.some(pattern=>pattern.test(line)))continue;
+  if(line.length<=100&&/(?:点击下一页继续阅读|请收藏本站|请记住本站|最新网址|广告位|广告加载中)/i.test(line))continue;
+  kept.push(line);
+ }
+ while(kept.length&&kept[0]==='')kept.shift();
+ while(kept.length&&kept[kept.length-1]==='')kept.pop();
+ text=kept.join('\n').replace(/\n{3,}/g,'\n\n').trim();
+ // Conservative safety guard: if rules would remove almost all of a substantial chapter,
+ // preserve the original rather than risk deleting story content.
+ const sourceText=original.replace(/\r\n?/g,'\n').trim();
+ if(sourceText.length>500&&text.length<Math.max(120,sourceText.length*0.35)){
+  return {source:sourceText,removedLines:0,method:'local-rules-v1',safetyFallback:true};
+ }
+ return {source:text||sourceText,removedLines:Math.max(0,lines.length-kept.length),method:'local-rules-v1',safetyFallback:!text};
+}
+app.post('/api/clean-chapter',async(req,res)=>{try{
+ const {source}=req.body;
+ if(!String(source||'').trim())return res.status(400).json({error:'Source text is required'});
+ const result=cleanFetchedRawText(String(source));
+ const cleanedSource=result.source||String(source);
+ res.json({source:cleanedSource,sourceChars:countChars(cleanedSource),rawSourceChars:countChars(String(source)),cleaned:true,cleanMethod:result.method,removedLines:result.removedLines,safetyFallback:!!result.safetyFallback});
+}catch(e){fail(res,e)}});
 
 function paragraphNameLocks(source,locks){return locks.filter(item=>String(source||'').includes(item.original))}
 function expectedNameLockCounts(source,locks){const expected=new Map();for(const item of locks)expected.set(item.token,countToken(source,item.token));return expected}
