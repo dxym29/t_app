@@ -43,6 +43,7 @@ const primaryAiGlossary=getAiClient(process.env.GEMINI_GLOSSARY_API_KEY||process
 const primaryAiPolish=getAiClient(process.env.GEMINI_POLISH_API_KEY||process.env.GEMINI_API_KEY_3,'polish-primary');
 const allAiClients=[...new Map(apiKeySlots.map(x=>[x.apiKey,getAiClient(x.apiKey,x.label)]).filter(x=>x[1])).values()];
 const quotaCooldownUntil=new Map();
+const modelQuotaCooldownUntil=new Map();
 const supabase = process.env.DATABASE_MODE === 'sqlite'
  ? createSqliteStore(process.env.SQLITE_DATABASE_PATH)
  : createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SERVICE_ROLE_KEY,{auth:{persistSession:false}});
@@ -59,6 +60,14 @@ function isQuotaExceeded(error){
  const status=Number(error?.status||error?.statusCode||error?.response?.status||0);
  return status===429||/RESOURCE_EXHAUSTED|QUOTA_EXCEEDED|RATE_LIMIT/i.test(code)||/quota.?exceeded|resource.?exhausted|rate.?limit.?exceeded|requests.?per.?day|requests.?per.?minute|tokens.?per.?minute|429|billing.?not.?enabled/i.test(message);
 }
+function isModelScopedQuotaExceeded(error){
+ const details=[error?.message,error?.details,error?.errorDetails,error?.response?.body].map(value=>{
+  if(typeof value==='string')return value;
+  try{return JSON.stringify(value||'')}catch{return ''}
+ }).join(' ');
+ return /per[ _-]?model|model[ _-]?(?:quota|limit|requests)|(?:quota|limit|requests)[ _-]?per[ _-]?model/i.test(details);
+}
+
 async function generateModel(ai,prompt,model,jsonMode=false){
  const started=Date.now();
  console.log('Trying model: '+model);
@@ -187,9 +196,11 @@ async function runTwoModelTask(primaryClient,prompt,tag,options={}){
  if(!clients.length){const failure=new Error(tag+': all '+allAiClients.length+' configured API keys are temporarily quota-limited. Wait for quota reset and retry.');failure.code='QUOTA_EXHAUSTED';throw failure;}
  for(let keyIndex=0;keyIndex<clients.length;keyIndex++){
   const client=clients[keyIndex],sequence=MODELS;
-  let quotaHit=false;
+  let quotaHit=false,attemptedModels=0;
   for(let attempt=0;attempt<sequence.length;attempt++){
    const model=sequence[attempt];
+   if((modelQuotaCooldownUntil.get(client.apiKey+'|'+model)||0)>Date.now()){quotaHit=true;continue;}
+   attemptedModels++;
    try{return {...await generateModel(client.ai,prompt,model,jsonMode),apiKeyPool:client.label};}
    catch(error){
     lastError=error;
@@ -204,13 +215,19 @@ async function runTwoModelTask(primaryClient,prompt,tag,options={}){
      quotaHit=true;
      const retryMatch=String(error?.message||'').match(/retry(?:\s+after|\s+in)?\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(s|sec|seconds|m|min|minutes)/i);
      const retryMs=retryMatch?Number(retryMatch[1])*(/^m|min/i.test(retryMatch[2])?60000:1000):60000;
-     quotaCooldownUntil.set(client.apiKey,Date.now()+Math.max(30000,Math.min(retryMs,86400000)));
+     const cooldownUntil=Date.now()+Math.max(30000,Math.min(retryMs,86400000));
+     if(isModelScopedQuotaExceeded(error)){
+      modelQuotaCooldownUntil.set(client.apiKey+'|'+model,cooldownUntil);
+      console.warn(tag+': model-specific quota for '+client.label+' '+model+'; trying the next model on this key.');
+      continue;
+     }
+     quotaCooldownUntil.set(client.apiKey,cooldownUntil);
      break;
     }
     if(attempt<sequence.length-1)await sleep(3000);
    }
   }
-  if(!quotaHit){const failure=new Error(tag+': '+client.label+' failed all '+sequence.length+' model attempts without a quota response. '+String(lastError?.message||'Unknown model error.'));failure.cause=lastError;throw failure;}
+  if(!quotaHit&&attemptedModels>0){const failure=new Error(tag+': '+client.label+' failed all '+sequence.length+' model attempts without a quota response. '+String(lastError?.message||'Unknown model error.'));failure.cause=lastError;throw failure;}
   const next=clients.slice(keyIndex+1).find(x=>(quotaCooldownUntil.get(x.apiKey)||0)<=Date.now());
   if(next){console.warn(tag+': quota exceeded for '+client.label+'; switching to available '+next.label+'.');await sleep(1000);}
  }
@@ -447,7 +464,7 @@ app.get('/api/usage',(_,res)=>{
  const usage=globalThis.getGeminiApiUsage?globalThis.getGeminiApiUsage():{day:'',count:0,timezone:'Asia/Bangkok',byKey:{}};
  const keyUsage=allAiClients.map(client=>{
   const fingerprint=crypto.createHash('sha256').update(client.apiKey).digest('hex').slice(0,12);
-  return {label:client.label,fingerprint,cooldownUntil:quotaCooldownUntil.get(client.apiKey)||0,models:usage.byKey?.[fingerprint]?.models||{}};
+  return {label:client.label,fingerprint,cooldownUntil:quotaCooldownUntil.get(client.apiKey)||0,modelCooldowns:Object.fromEntries(MODELS.map(model=>[model,modelQuotaCooldownUntil.get(client.apiKey+'|'+model)||0])),models:usage.byKey?.[fingerprint]?.models||{}};
  });
  res.json({...usage,configuredKeys:allAiClients.length,keyUsage});
 });
