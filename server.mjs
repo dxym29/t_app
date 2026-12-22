@@ -443,7 +443,14 @@ function polishValidationRetryPrompt(currentDraft,issues,novelStyle='',previousC
 }
 
 app.get('/api/health',(_,res)=>res.json({ok:true}));
-app.get('/api/usage',(_,res)=>res.json(globalThis.getGeminiApiUsage?globalThis.getGeminiApiUsage():{day:'',count:0,timezone:'Asia/Bangkok'}));
+app.get('/api/usage',(_,res)=>{
+ const usage=globalThis.getGeminiApiUsage?globalThis.getGeminiApiUsage():{day:'',count:0,timezone:'Asia/Bangkok',byKey:{}};
+ const keyUsage=allAiClients.map(client=>{
+  const fingerprint=crypto.createHash('sha256').update(client.apiKey).digest('hex').slice(0,12);
+  return {label:client.label,fingerprint,cooldownUntil:quotaCooldownUntil.get(client.apiKey)||0,models:usage.byKey?.[fingerprint]?.models||{}};
+ });
+ res.json({...usage,configuredKeys:allAiClients.length,keyUsage});
+});
 app.get('/api/novels',async(_,res)=>{try{res.json(await q(supabase.from('novels').select('*').order('created_at')))}catch(e){fail(res,e)}});
 app.post('/api/novels',async(req,res)=>{try{res.json(await q(supabase.from('novels').insert({name:req.body.name||'New Novel',style:req.body.style||''}).select().single()))}catch(e){fail(res,e)}});
 app.put('/api/novels/:id',async(req,res)=>{try{res.json(await q(supabase.from('novels').update({name:req.body.name,style:req.body.style,updated_at:new Date().toISOString()}).eq('id',req.params.id).select().single()))}catch(e){fail(res,e)}});
