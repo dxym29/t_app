@@ -55,7 +55,7 @@
     const missingText=skippedMissing.length?'\n\nMissing chapter records: '+skippedMissing.join(', ')+'.':'';
     const modeText=allUntranslated?'ALL-UNTRANSLATED mode: every chapter in this novel without a saved translation will be processed.':(onlyUntranslated?'UNTRANSLATED-ONLY mode: chapters already translated will be left untouched.':'Current mode: run every existing chapter in the selected range.');
     const noRawText=skippedNoRaw.length?'\nChapters without Raw source skipped: '+skippedNoRaw.join(', ')+'.':'';
-    if(!confirm('Run '+chapters.length+' '+(onlyUntranslated?'untranslated ':'')+'chapters: #'+chapters[0].number+'–#'+chapters[chapters.length-1].number+(allUntranslated?' (entire novel)':'')+'?\n'+modeText+missingText+noRawText+'\n\n1. Source-language-preserving cleanup (remove website noise only)\n2. Glossary extraction + proper-name classification + Myanmar-language / context / duplicate checks (confident entries auto-save; uncertain entries go to Review Queue; pending review never blocks neutral translation)\n3. English-to-Myanmar translation\n4. Myanmar-to-Myanmar polish / run one strong full-chapter corrective pass if validation finds issues\n\nGlossary limits: max 90 through chapter 100; 75 additional through chapter 200; 210 total per novel. Existing/duplicate terms are skipped. dao → တာအို and cultivation → ကျင့်ကြံခြင်း are fixed global terms. Phase 1 and Phase 2 process the complete chapter in one request (no chunking). Every AI task tries 3.1 Flash Lite → 3.5 Flash Lite → 3.1 Flash Lite → 3.5 Flash Lite. If all four attempts fail, skip that chapter and continue. Phase 2 performs only one corrective pass when validation finds issues. Empty source is skipped automatically.'))return;
+    if(!confirm('Run '+chapters.length+' '+(onlyUntranslated?'untranslated ':'')+'chapters: #'+chapters[0].number+'–#'+chapters[chapters.length-1].number+(allUntranslated?' (entire novel)':'')+'?\n'+modeText+missingText+noRawText+'\n\n1. Local code-based Raw Clean (no AI/API calls; remove only clear website noise)\n2. Glossary extraction + proper-name classification + Myanmar-language / context / duplicate checks (confident entries auto-save; uncertain entries go to Review Queue; pending review never blocks neutral translation)\n3. English-to-Myanmar translation\n4. Myanmar-to-Myanmar polish / run one strong full-chapter corrective pass if validation finds issues\n\nGlossary limits: max 90 through chapter 100; 75 additional through chapter 200; 210 total per novel. Existing/duplicate terms are skipped. dao → တာအို and cultivation → ကျင့်ကြံခြင်း are fixed global terms. Phase 1 and Phase 2 process the complete chapter in one request (no chunking). Every AI task tries 3.1 Flash Lite → 3.5 Flash Lite → 3.1 Flash Lite → 3.5 Flash Lite. If all four attempts fail, skip that chapter and continue. Phase 2 performs only one corrective pass when validation finds issues. Empty source is skipped automatically.'))return;
     const btn=$('batchBtn');const allBtn=$('batchAllUntranslatedBtn');btn.disabled=true;if(allBtn)allBtn.disabled=true;await requestNotifications();$('batchStatus').textContent=`Starting batch • ${chapters.length} chapters${skippedMissing.length?` • ${skippedMissing.length} missing skipped`:''}`;
     let autoStyleNotice='';
     try{
@@ -76,18 +76,18 @@
         $('batchStatus').textContent=`${label} • Loading...`;setStatus(`${label} • Loading source...`,true);
         const e=await runUntilSuccess(label,'Loading',()=>getFullEpisode(meta.id));setEpisodeUI(e);
         if(!String(e.source||'').trim()){skipped++;emptySkipped++;skippedReasons.push(`#${e.number}: source is empty`);$('batchStatus').textContent=`${label} • skipped — source data is empty`;setStatus(`${label} skipped — source data is empty. Continuing batch...`,false);continue}
-        $('batchStatus').textContent=`${label} • Source cleanup / website-noise filter (Glossary API)...`;
+        $('batchStatus').textContent=`${label} • Source cleanup / local code rules (no AI API)...`;
         const rawSource=String(e.source||'');
         let cleanedSource='';
         try{
           const cleaned=await api('/api/clean-chapter',{method:'POST',body:JSON.stringify({source:rawSource})});
           cleanedSource=String(cleaned?.source||'').trim();
           if(!cleanedSource)throw new Error('Source cleanup returned empty text.');
-          $('batchStatus').textContent=label+' • Source cleanup completed.';
+          $('batchStatus').textContent=label+' • Local source cleanup completed (no AI API).';
         }catch(cleanError){
-          console.warn(label+' • English cleanup failed after 4 model attempts; skipping chapter:',String(cleanError?.message||cleanError));
-          $('batchStatus').textContent=label+' • cleanup failed • skipping chapter...';
-          throw cleanError;
+          console.warn(label+' • Local source cleanup failed; preserving original Raw source:',String(cleanError?.message||cleanError));
+          cleanedSource=rawSource;
+          $('batchStatus').textContent=label+' • cleanup unavailable • original Raw preserved';
         }
         e.source=cleanedSource;
         $('source').value=cleanedSource;
