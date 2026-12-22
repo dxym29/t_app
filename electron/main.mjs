@@ -57,8 +57,12 @@ if (!app.requestSingleInstanceLock()) {
       let existingEnv = '';
       try { existingEnv = await fs.readFile(envPath, 'utf8'); }
       catch { existingEnv = ''; }
+      // Remove only blank duplicate legacy aliases introduced by the previous
+      // oversized template. Never remove or rewrite a populated key/value.
+      const obsoleteBlankAliases = /^(\\s*)(?:GEMINI_API_KEY_[23]|GEMINI_FALLBACK_API_KEY_\\d+)(\\s*=\\s*)$/;
+      existingEnv = existingEnv.split(/\\r?\\n/).filter(line => !obsoleteBlankAliases.test(line)).join('\\n');
       // Preserve every existing setting and secret. Add only missing variable
-      // names from the shipped template so upgrades gain new key slots safely.
+      // names from the 13-slot template so upgrades gain the intended key slots safely.
       const existingNames = new Set(
         existingEnv.split(/\r?\n/)
           .map(line => line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/))
