@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 // Gemini REST compatibility wrapper.
 // Keep the SDK's generated config untouched; REST safety settings belong at
 // the request body's top level, not inside a "config" object.
@@ -21,10 +23,29 @@ function getGeminiApiUsage(){
   if(globalThis.__geminiApiUsage.day!==day)globalThis.__geminiApiUsage={day,count:0};
   return globalThis.__geminiApiUsage;
 }
-function countGeminiApiCall(){
+function getRequestIdentity(url,init){
+  let model='unknown',apiKey='';
+  try{
+    const parsed=new URL(String(url||''));
+    const match=parsed.pathname.match(/\\/models\\/([^/:]+):generateContent/i);
+    if(match)model=decodeURIComponent(match[1]);
+    apiKey=parsed.searchParams.get('key')||'';
+  }catch{}
+  if(!apiKey){
+    try{apiKey=new Headers(init?.headers||{}).get('x-goog-api-key')||'';}catch{}
+  }
+  const fingerprint=apiKey?createHash('sha256').update(apiKey).digest('hex').slice(0,12):'unidentified';
+  return {model,fingerprint};
+}
+function countGeminiApiCall(url,init){
   const usage=getGeminiApiUsage();
   usage.count+=1;
-  return usage.count;
+  usage.byKey ||= {};
+  const identity=getRequestIdentity(url,init);
+  const key=usage.byKey[identity.fingerprint] ||= {models:{}};
+  const model=key.models[identity.model] ||= {requests:0,successes:0,failures:0,lastStatus:null,lastLatencyMs:null};
+  model.requests+=1;
+  return {usage,model};
 }
 globalThis.getGeminiApiUsage=getGeminiApiUsage;
 
@@ -40,10 +61,22 @@ async function readBody(input, init) {
 
 async function fetchGemini(url, init, json) {
   json.safetySettings = safetySettings;
-  countGeminiApiCall();
+  const tracked=countGeminiApiCall(url,init);
+  const started=Date.now();
   const headers = new Headers(init?.headers || (typeof Request !== 'undefined' && init?.body === undefined ? undefined : undefined));
   headers.set('content-type', 'application/json');
-  return originalFetch(url, { ...init, method: 'POST', headers, body: JSON.stringify(json) });
+  try{
+    const response=await originalFetch(url, { ...init, method: 'POST', headers, body: JSON.stringify(json) });
+    tracked.model.lastStatus=response.status;
+    tracked.model.lastLatencyMs=Date.now()-started;
+    if(response.ok)tracked.model.successes+=1;else tracked.model.failures+=1;
+    return response;
+  }catch(error){
+    tracked.model.lastStatus='NETWORK_ERROR';
+    tracked.model.lastLatencyMs=Date.now()-started;
+    tracked.model.failures+=1;
+    throw error;
+  }
 }
 
 globalThis.fetch = async (input, init = {}) => {
