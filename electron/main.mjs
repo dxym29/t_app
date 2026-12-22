@@ -52,18 +52,29 @@ if (!app.requestSingleInstanceLock()) {
       process.chdir(app.getAppPath());
       const envPath = path.join(app.getPath('userData'), '.env');
       await fs.mkdir(path.dirname(envPath), { recursive: true });
-      try {
-        await fs.access(envPath);
-      } catch {
-        const legacyEnvPath = path.join(app.getPath('appData'), 'Webnovel Translator', '.env');
-        const templatePath = path.join(app.getAppPath(), 'electron', '.env.example');
-        let template;
-        try {
-          template = await fs.readFile(legacyEnvPath, 'utf8');
-        } catch {
-          template = await fs.readFile(templatePath, 'utf8');
-        }
-        await fs.writeFile(envPath, template, { encoding: 'utf8', flag: 'wx' });
+      const templatePath = path.join(app.getAppPath(), 'electron', '.env.example');
+      const template = await fs.readFile(templatePath, 'utf8');
+      let existingEnv = '';
+      try { existingEnv = await fs.readFile(envPath, 'utf8'); }
+      catch { existingEnv = ''; }
+      // Preserve every existing setting and secret. Add only missing variable
+      // names from the shipped template so upgrades gain new key slots safely.
+      const existingNames = new Set(
+        existingEnv.split(/\\r?\\n/)
+          .map(line => line.match(/^\\s*(?:export\\s+)?([A-Za-z_][A-Za-z0-9_]*)\\s*=/))
+          .filter(Boolean)
+          .map(match => match[1])
+      );
+      const missingLines = template.split(/\\r?\\n/).filter(line => {
+        const match = line.match(/^\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*=/);
+        return match && !existingNames.has(match[1]);
+      });
+      if (!existingEnv.trim()) {
+        await fs.writeFile(envPath, template, { encoding: 'utf8', flag: 'w' });
+      } else if (missingLines.length) {
+        await fs.appendFile(envPath, (existingEnv.endsWith('\\n') ? '' : '\\n') +
+          '\\n# Added automatically by app update: new Gemini key slots\\n' + missingLines.join('\\n') + '\\n', 'utf8');
+        await writeStartupLog('Added ' + missingLines.length + ' missing environment variable slots without changing existing values.');
       }
       dotenv.config({ path: envPath });
       await writeStartupLog('Environment file loaded.');
